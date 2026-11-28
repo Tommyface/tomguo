@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -355,8 +356,21 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 
 func NativeRequest(raw string) (result string) {
 	defer func() {
-		if recover() != nil {
-			result = `{"ok":false,"error":"本地核心处理失败，请重试"}`
+		if r := recover(); r != nil {
+			stack := string(debug.Stack())
+			if len(stack) > 900 {
+				stack = stack[:900]
+			}
+			if d := currentDownloader(); d != nil {
+				d.recordDiagnostic(diagnosticEvent{
+					Level: "error", Event: "panic",
+					Message: fmt.Sprint(r) + "\n" + stack,
+				})
+			}
+			result = fmt.Sprintf(
+				`{"ok":false,"error":"本地核心处理失败，请重试","detail":%s}`,
+				strconv.Quote(fmt.Sprint(r)+"\n"+stack),
+			)
 		}
 	}()
 	var input nativeInput
@@ -409,19 +423,30 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if err := nativeAuthorizeInput(input); err != nil {
 		return nil, err
 	}
-	nativeState.Lock()
 	if input.Action == "initialize" {
-		if nativeState.engine == nil {
+		var initErr error
+		// 初始化期间持有全局锁：newNativeEngine 内部任何 panic 都会让
+		// 这把锁永久不释放，整个应用从此卡死在第一次请求上。用 defer
+		// 兜住，panic 继续向上抛给 NativeRequest 的 recover 处理。
+		nativeState.Lock()
+		func() {
+			defer nativeState.Unlock()
+			if nativeState.engine != nil {
+				return
+			}
 			engine, err := newNativeEngine(input.Directory)
 			if err != nil {
-				nativeState.Unlock()
-				return nil, err
+				initErr = err
+				return
 			}
 			nativeState.engine = engine
+		}()
+		if initErr != nil {
+			return nil, initErr
 		}
-		nativeState.Unlock()
 		return map[string]any{"version": "0.2.17", "standalone": true, "allSources": true}, nil
 	}
+	nativeState.Lock()
 	engine := nativeState.engine
 	nativeState.Unlock()
 	if engine == nil {
@@ -491,7 +516,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 			}
 			boards = append(boards, board)
 		}
-		boards = engine.appendModuleRankingBoards(boards)
+		boards = engine.cachedModuleRankingBoards(boards)
 		return map[string]any{"items": boards}, nil
 	case "rankings":
 		return engine.nativeRanking(ctx, input)
