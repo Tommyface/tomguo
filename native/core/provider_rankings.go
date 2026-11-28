@@ -222,18 +222,67 @@ func (d *Downloader) fetchModuleRankingPage(ctx context.Context, board rankingBo
 	return out, nil
 }
 
+// cachedModuleRankingBoards 只用已缓存的分类登记模块榜单板。
+//
+// 榜单板列表在首屏就要返回，绝不能在这里跑模块 JS：慢源单次分类要几十秒，
+// 会拖住启动；更要命的是超时打断 goja 后实例必须重建，混进启动路径就会
+// 让整个应用起不来。分类缓存 categoryOptions 已经随剧库落盘并在冷启动
+// 恢复，这里直接读它即可，用户浏览过某站源后它的榜单板就自动出现。
+func (engine *nativeEngine) cachedModuleRankingBoards(boards []rankingBoard) []rankingBoard {
+	seen := make(map[string]bool, len(boards))
+	for _, board := range boards {
+		seen[board.ID] = true
+	}
+	engine.mu.Lock()
+	cached := make(map[string][]nativeCategory, len(engine.categoryOptions))
+	for source, categories := range engine.categoryOptions {
+		cached[source] = categories
+	}
+	engine.mu.Unlock()
+	for source, categories := range cached {
+		source = canonicalProviderSource(source)
+		if source == "" || !moduleTakesOver(source) || isRetiredSource(source) {
+			continue
+		}
+		for _, category := range categories {
+			if category.ID == "" || !strings.Contains(category.Name, "榜") {
+				continue
+			}
+			id := source + "-" + category.ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			boards = append(boards, rankingBoard{
+				ID: id, Source: source, Name: category.Name,
+				Description: source + "站点「" + category.Name + "」实时顺序。",
+				path:        category.ID,
+			})
+		}
+	}
+	return boards
+}
+
 // appendModuleRankingBoards 把模块里带「榜」的分类登记成榜单板。
 //
 // 内置榜单源在 S7 已全部移除，硬编码白名单会让榜单永远为空。模块只要
 // 暴露了榜单分类（如 51短剧的「热播榜」），就直接变成可点的榜单板，
 // 数据走 moduleCatalog，不依赖任何 Go 侧站点实现。
+//
+// 这条路径会真跑模块 JS，只能在用户主动打开榜单时调用，不能进首屏。
 func (engine *nativeEngine) appendModuleRankingBoards(boards []rankingBoard) []rankingBoard {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	return engine.appendModuleRankingBoardsWith(ctx, boards)
 }
 
-func (engine *nativeEngine) appendModuleRankingBoardsWith(ctx context.Context, boards []rankingBoard) []rankingBoard {
+func (engine *nativeEngine) appendModuleRankingBoardsWith(ctx context.Context, boards []rankingBoard) (out []rankingBoard) {
+	out = boards
+	defer func() {
+		if recover() != nil {
+			out = boards
+		}
+	}()
 	seen := make(map[string]bool, len(boards))
 	for _, board := range boards {
 		seen[board.ID] = true
@@ -256,14 +305,14 @@ func (engine *nativeEngine) appendModuleRankingBoardsWith(ctx context.Context, b
 				continue
 			}
 			seen[id] = true
-			boards = append(boards, rankingBoard{
+			out = append(out, rankingBoard{
 				ID: id, Source: source, Name: category.Name,
 				Description: manifest.Name + "站点「" + category.Name + "」实时顺序。",
 				path:        category.ID,
 			})
 		}
 	}
-	return boards
+	return out
 }
 
 // moduleRankingBoardSource 从模块榜单板 ID（<source>-<category>）解析出站源。
