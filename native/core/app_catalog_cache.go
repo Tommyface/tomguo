@@ -434,6 +434,9 @@ func (engine *nativeEngine) loadCatalogShards() bool {
 		engine.catalogs[source] = items
 		engine.catalogStates[source] = shard.State
 		if len(shard.Categories) > 0 {
+			if engine.categoryOptions == nil {
+				engine.categoryOptions = map[string][]nativeCategory{}
+			}
 			engine.categoryOptions[source] = shard.Categories
 		}
 		if shard.HongguoApp != nil {
