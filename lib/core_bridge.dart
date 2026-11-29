@@ -59,6 +59,13 @@ String _nativeRequest(String body) {
   }
 }
 
+/// 一个常驻 worker：isolate 句柄留着，超时才能真的杀掉它。
+class _Worker {
+  const _Worker(this.isolate, this.port);
+  final Isolate isolate;
+  final SendPort port;
+}
+
 /// 常驻 isolate 工作池。
 ///
 /// Isolate.run 每次调用都要 spawn + 重新 lookup 动态库符号，低频无感，
@@ -67,10 +74,10 @@ String _nativeRequest(String body) {
 /// worker 直接丢弃，下次重新 spawn，避免脏状态串到下一次请求。
 abstract final class _NativeWorkers {
   static const int _maxIdle = 8;
-  static final List<SendPort> _idle = <SendPort>[];
+  static final List<_Worker> _idle = <_Worker>[];
   // 管理类动作（modules / 安装 / 卸载）不能被数据拉取堵住：慢源一次
   // 请求就能占满共享池，冷启动的模块注册会排在后面直到超时。
-  static final List<SendPort> _adminIdle = <SendPort>[];
+  static final List<_Worker> _adminIdle = <_Worker>[];
 
   static Future<String> request(
     String body, {
@@ -82,7 +89,7 @@ abstract final class _NativeWorkers {
     final reply = ReceivePort();
     var reusable = false;
     try {
-      worker.send((body, reply.sendPort));
+      worker.port.send((body, reply.sendPort));
       final result = await reply.first.timeout(timeout)
           as ({String? value, Object? error, StackTrace? stack});
       reusable = true; // 得到应答说明 worker 已空闲，可以复用。
@@ -94,14 +101,31 @@ abstract final class _NativeWorkers {
       reply.close();
       // 超时/异常时丢弃该 worker：任务仍可能在那边跑，归还会让后续请求
       // 排队到它后面，反而放大一次超时的代价。
-      if (reusable && pool.length < _maxIdle) pool.add(worker);
+      //
+      // 丢弃必须真的杀掉 isolate。只从池里移除不 kill 的话，每次超时都会
+      // 留下一个还在跑 Go 请求的 isolate，慢源连着超时几次就攒下一堆，
+      // 之后 spawn 越来越慢直到彻底起不来——表现出来就是管理页一直转圈。
+      if (reusable) {
+        if (pool.length < _maxIdle) pool.add(worker);
+      } else {
+        worker.isolate.kill(priority: Isolate.immediate);
+      }
     }
   }
 
-  static Future<SendPort> _spawn() async {
+  static Future<_Worker> _spawn() async {
     final ready = ReceivePort();
-    await Isolate.spawn(_serve, ready.sendPort);
-    return await ready.first as SendPort;
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(_serve, ready.sendPort);
+      final port = await ready.first.timeout(const Duration(seconds: 10)) as SendPort;
+      return _Worker(isolate, port);
+    } catch (_) {
+      isolate?.kill(priority: Isolate.immediate);
+      rethrow;
+    } finally {
+      ready.close();
+    }
   }
 
   static void _serve(SendPort ready) {
@@ -783,6 +807,12 @@ class NativeRepository extends AppRepository {
               ? 15
               : action == 'preload'
               ? 20
+              : action == 'modules'
+              ? 30
+              : action == 'installModule' || action == 'removeModule'
+              ? 60
+              : action == 'installFromRegistry'
+              ? 180
               : 70,
         ),
       );
