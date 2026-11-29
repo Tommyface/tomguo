@@ -108,7 +108,11 @@ abstract final class _NativeWorkers {
       if (reusable) {
         if (pool.length < _maxIdle) pool.add(worker);
       } else {
-        worker.isolate.kill(priority: Isolate.immediate);
+        // 不能用 immediate：核心调用是同步 CGO，isolate 正卡在调用里，
+        // 立刻杀掉会让 Go 侧线程在调用中途消失，之后所有核心请求永久
+        // 超时（表现就是导入一次模块后列表再也读不出来）。
+        // beforeNextEvent 会等当前调用返回后再回收。
+        worker.isolate.kill(priority: Isolate.beforeNextEvent);
       }
     }
   }
@@ -144,11 +148,7 @@ abstract final class _NativeWorkers {
         try {
           reply.send((value: null, error: error, stack: stack));
         } catch (_) {
-          reply.send((
-            value: null,
-            error: RemoteError('$error', '$stack'),
-            stack: stack,
-          ));
+          // 调用方已经超时关闭端口，这里没有接收方，丢弃即可。
         }
       }
     });
