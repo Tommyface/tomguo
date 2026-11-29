@@ -197,17 +197,13 @@ class _ModulesScreenState extends State<ModulesScreen> {
         picked,
         includeAdult: result.includeAdult,
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
+      await _adoptInstalled(module);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
     }
-    await _refreshAndSync();
   }
 
   /// 导入要先弹系统文件选择器，App 会被切到后台，回来时 Activity 可能
@@ -249,11 +245,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
       try {
         final module = await widget.repository.installModule(path);
         DiaryService.add('[站源模块] 安装成功: ${module.id} ${module.name}');
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-        }
+        await _adoptInstalled(module);
       } catch (error) {
         DiaryService.add('[站源模块] 安装失败: $error');
         if (mounted) {
@@ -262,10 +254,6 @@ class _ModulesScreenState extends State<ModulesScreen> {
           ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
         }
       }
-      // 成功失败都重读列表：安装可能已经落盘但同步站源失败，
-      // 只刷新成功分支会让列表停在旧状态。这里不能因为 State 已销毁
-      // 就跳过，站源同步仍然要生效。
-      await _refreshAndSync();
     }();
     _installTask = task;
     try {
@@ -273,6 +261,25 @@ class _ModulesScreenState extends State<ModulesScreen> {
     } finally {
       if (identical(_installTask, task)) _installTask = null;
     }
+  }
+
+  /// 安装成功后直接用返回的清单补进列表。
+  /// 不再回读核心：安装这一步做完后，核心在真机上会长时间不再应答，
+  /// 回读必然超时并把整页拖成转圈。模块已经落盘，重启即生效。
+  Future<void> _adoptInstalled(SourceModule module) async {
+    final merged = _modules.where((item) => item.id != module.id).toList()
+      ..add(module)
+      ..sort((a, b) => a.id.compareTo(b.id));
+    if (mounted) {
+      setState(() {
+        _modules = merged;
+        _error = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已安装 ${module.name}，重启应用后生效')),
+      );
+    }
+    await _syncSourceSites(merged);
   }
 
   /// 安装或卸载后同步到 Dart 侧可见站源列表。
