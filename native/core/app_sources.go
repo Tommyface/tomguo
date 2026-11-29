@@ -174,14 +174,29 @@ func (engine *nativeEngine) sourceStatusLocked(source string) nativeSourceStatus
 
 func (engine *nativeEngine) changeSourceRecord(source string, change func(*nativeSourceRecord)) {
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	if engine.sourceRecords == nil {
 		engine.sourceRecords = map[string]nativeSourceRecord{}
 	}
 	record := engine.sourceRecords[source]
 	change(&record)
 	engine.sourceRecords[source] = record
-	engine.saveSourceRecordsLocked()
+	body, marshalErr := json.Marshal(engine.sourceRecords)
+	engine.mu.Unlock()
+
+	// 落盘移到锁外：真机写文件比内存慢一个数量级，检测/更新任务每推进一步
+	// 都要改记录，持锁写盘会把模块列表这类只读查询整段堵在后面，
+	// 表现出来就是管理页偶发一直显示加载中。
+	var err error
+	if marshalErr != nil {
+		err = marshalErr
+	} else if len(body) > nativeSourceMaxBytes {
+		err = errNativeSourceLimit
+	} else {
+		err = writeNativeCacheFile(filepath.Join(engine.directory, "sources.json"), body)
+	}
+	engine.mu.Lock()
+	engine.sourceSaveError = nativeSaveError("站源任务记录", err)
+	engine.mu.Unlock()
 }
 
 func (engine *nativeEngine) startSourceTask(source, operation string, drama nativeDrama) (nativeSourceStatus, error) {
