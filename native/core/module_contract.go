@@ -67,7 +67,8 @@ func objectExportBlocks(text string) []string {
 	return blocks
 }
 
-// objectLiteralKeys 取对象顶层键：只在 depth==1 且键后紧跟冒号时认定。
+// objectLiteralKeys 取对象顶层键：depth==0 且键后紧跟冒号或左括号时认定。
+// 左括号对应方法简写（categories() {...}），黑桃等模块用的是这种写法。
 func objectLiteralKeys(block string) []string {
 	keys := []string{}
 	depth := 0
@@ -103,7 +104,7 @@ func objectLiteralKeys(block string) []string {
 			for j < len(block) && (block[j] == ' ' || block[j] == '\t' || block[j] == '\n' || block[j] == '\r') {
 				j++
 			}
-			if j < len(block) && block[j] == ':' {
+			if j < len(block) && (block[j] == ':' || block[j] == '(') {
 				keys = append(keys, key)
 			}
 		}
