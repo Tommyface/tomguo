@@ -32,22 +32,50 @@ class _ModulesScreenState extends State<ModulesScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<List<SourceModule>?>? _pending;
+
+  /// 刷新模块列表，返回最新列表（失败返回 null）。
+  ///
+  /// 下拉刷新与操作后刷新会并发进来：普通刷新复用正在跑的那次，
+  /// 操作后的强制刷新等它结束后再取一遍，否则刚装的模块不会出现在列表里。
+  Future<List<SourceModule>?> _load({bool force = false}) async {
+    final running = _pending;
+    if (running != null) {
+      final result = await running;
+      if (!force) return result;
+    }
+    final future = _reload();
+    _pending = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_pending, future)) _pending = null;
+    }
+  }
+
+  Future<List<SourceModule>?> _reload() async {
+    if (!mounted) return null;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final modules = await widget.repository.modules();
-      if (!mounted) return;
+      final modules = await widget.repository.modules().timeout(
+        const Duration(seconds: 35),
+        onTimeout: () => throw AppFailure('读取模块列表超时，请重试'),
+      );
+      if (!mounted) return modules;
       setState(() {
         _modules = modules;
       });
+      return modules;
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.toString();
-      });
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+        });
+      }
+      return null;
     } finally {
       if (mounted) {
         setState(() {
@@ -153,17 +181,16 @@ class _ModulesScreenState extends State<ModulesScreen> {
         includeAdult: result.includeAdult,
       );
       if (!mounted) return;
-      await _syncSourceSites();
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-      await _load();
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
     }
+    await _refreshAndSync();
   }
 
   Future<void> _install() async {
@@ -176,23 +203,24 @@ class _ModulesScreenState extends State<ModulesScreen> {
     try {
       final module = await widget.repository.installModule(path);
       if (!mounted) return;
-      await _syncSourceSites();
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-      await _load();
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
     }
+    // 成功失败都重读列表：安装可能已经落盘但同步站源失败，
+    // 只刷新成功分支会让列表停在旧状态。
+    await _refreshAndSync();
   }
 
   /// 安装或卸载后同步到 Dart 侧可见站源列表。
-  Future<void> _syncSourceSites() async {
+  Future<void> _syncSourceSites([List<SourceModule>? loaded]) async {
     try {
-      final modules = await widget.repository.modules();
+      final modules = loaded ?? await widget.repository.modules();
       SourceSite.registerModules(
         modules
             .where((module) => module.installed)
@@ -252,14 +280,23 @@ class _ModulesScreenState extends State<ModulesScreen> {
     if (confirmed != true) return;
     try {
       await widget.repository.removeModule(module.id);
-      await _syncSourceSites();
-      await _load();
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('卸载失败：$error')));
     }
+    await _refreshAndSync();
+  }
+
+  /// 重读模块列表并把结果同步到 Dart 侧可见站源。
+  ///
+  /// 列表只读一次：以前安装后先 sync 再 load，各读一遍 modules，
+  /// 慢的时候用户要等两个超时。现在先取列表，再把同一份结果用于同步。
+  Future<void> _refreshAndSync() async {
+    final modules = await _load(force: true);
+    if (modules == null) return;
+    await _syncSourceSites(modules);
   }
 
   @override
