@@ -82,9 +82,14 @@ class _ModulesScreenState extends State<ModulesScreen> {
       return modules;
     } catch (error) {
       DiaryService.add('[站源模块] 读取列表失败: $error');
+      _timeouts = error is AppFailure && error.message.contains('超时')
+          ? _timeouts + 1
+          : 0;
       if (mounted) {
         setState(() {
-          _error = error.toString();
+          _error = _timeouts >= 2
+              ? '$error\n\n核心连续无响应，请从最近任务里划掉应用后重新打开。'
+              : error.toString();
         });
       }
       return null;
@@ -209,6 +214,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
   /// 已被系统回收、State 重建。安装任务挂在静态字段上，新的 State 也能
   /// 等到它结束再刷新列表——否则装完了列表还是旧的，用户以为没生效。
   static Future<void>? _installTask;
+  int _timeouts = 0;
 
   Future<void> _install() async {
     final picked = await FilePicker.pickFile(
