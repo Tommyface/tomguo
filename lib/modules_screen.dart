@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'diary_service.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'source_module.dart';
@@ -71,7 +72,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
     });
     try {
       final modules = await widget.repository.modules().timeout(
-        const Duration(seconds: 35),
+        const Duration(seconds: 22),
         onTimeout: () => throw AppFailure('读取模块列表超时，请重试'),
       );
       if (!mounted) return modules;
@@ -80,6 +81,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
       });
       return modules;
     } catch (error) {
+      DiaryService.add('[站源模块] 读取列表失败: $error');
       if (mounted) {
         setState(() {
           _error = error.toString();
@@ -215,32 +217,39 @@ class _ModulesScreenState extends State<ModulesScreen> {
     );
     if (picked == null) return;
     final task = () async {
-      var path = picked.path ?? '';
-      if (path.isEmpty) {
-        // 部分文件来源只给内容不给路径，先落到临时目录再交给核心。
-        try {
-          final temp = File(
-            '${Directory.systemTemp.path}/module-${DateTime.now().microsecondsSinceEpoch}.zip',
-          );
-          await temp.writeAsBytes(await picked.readAsBytes(), flush: true);
-          path = temp.path;
-        } catch (error) {
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('读取压缩包失败：$error')));
-          }
-          return;
+      // 始终把内容重写一份到应用私有目录再交给核心。
+      // 文件选择器给的多是 /storage/emulated/0 下的路径，核心进程未必有
+      // 权限读；模块包只有几 KB，复制一次的代价远小于装不进去。
+      String path;
+      try {
+        final temp = File(
+          '${Directory.systemTemp.path}/module-${DateTime.now().microsecondsSinceEpoch}.zip',
+        );
+        final bytes = await picked.readAsBytes();
+        DiaryService.add(
+          '[站源模块] 导入：来源=${picked.path ?? '(无路径)'} 字节=${bytes.length}',
+        );
+        await temp.writeAsBytes(bytes, flush: true);
+        path = temp.path;
+      } catch (error) {
+        DiaryService.add('[站源模块] 读取压缩包失败: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('读取压缩包失败：$error')));
         }
+        return;
       }
       try {
         final module = await widget.repository.installModule(path);
+        DiaryService.add('[站源模块] 安装成功: ${module.id} ${module.name}');
         if (mounted) {
           ScaffoldMessenger.of(
             context,
           ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
         }
       } catch (error) {
+        DiaryService.add('[站源模块] 安装失败: $error');
         if (mounted) {
           ScaffoldMessenger.of(
             context,
@@ -370,7 +379,21 @@ class _ModulesScreenState extends State<ModulesScreen> {
 
   Widget _body(ThemeData theme) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            const Text('正在读取模块列表…'),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => _load(force: true),
+              child: const Text('再试一次'),
+            ),
+          ],
+        ),
+      );
     }
     if (_error != null) {
       return ListView(
