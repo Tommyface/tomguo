@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -29,6 +31,14 @@ class _ModulesScreenState extends State<ModulesScreen> {
   @override
   void initState() {
     super.initState();
+    // 从文件选择器回来时页面可能是新建的：等上一次安装结束再刷新，
+    // 否则会读到安装前的旧列表。
+    final installing = _installTask;
+    if (installing != null) {
+      installing.whenComplete(() {
+        if (mounted) _load(force: true);
+      });
+    }
     _load();
   }
 
@@ -193,28 +203,61 @@ class _ModulesScreenState extends State<ModulesScreen> {
     await _refreshAndSync();
   }
 
+  /// 导入要先弹系统文件选择器，App 会被切到后台，回来时 Activity 可能
+  /// 已被系统回收、State 重建。安装任务挂在静态字段上，新的 State 也能
+  /// 等到它结束再刷新列表——否则装完了列表还是旧的，用户以为没生效。
+  static Future<void>? _installTask;
+
   Future<void> _install() async {
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const ['zip'],
     );
-    final path = picked?.path;
-    if (path == null) return;
+    if (picked == null) return;
+    final task = () async {
+      var path = picked.path;
+      if (path.isEmpty) {
+        // 部分文件来源只给内容不给路径，先落到临时目录再交给核心。
+        try {
+          final temp = File(
+            '${Directory.systemTemp.path}/module-${DateTime.now().microsecondsSinceEpoch}.zip',
+          );
+          await temp.writeAsBytes(await picked.readAsBytes(), flush: true);
+          path = temp.path;
+        } catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('读取压缩包失败：$error')));
+          }
+          return;
+        }
+      }
+      try {
+        final module = await widget.repository.installModule(path);
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
+        }
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
+        }
+      }
+      // 成功失败都重读列表：安装可能已经落盘但同步站源失败，
+      // 只刷新成功分支会让列表停在旧状态。这里不能因为 State 已销毁
+      // 就跳过，站源同步仍然要生效。
+      await _refreshAndSync();
+    }();
+    _installTask = task;
     try {
-      final module = await widget.repository.installModule(path);
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
+      await task;
+    } finally {
+      if (identical(_installTask, task)) _installTask = null;
     }
-    // 成功失败都重读列表：安装可能已经落盘但同步站源失败，
-    // 只刷新成功分支会让列表停在旧状态。
-    await _refreshAndSync();
   }
 
   /// 安装或卸载后同步到 Dart 侧可见站源列表。
