@@ -134,15 +134,17 @@ func (engine *nativeEngine) installModule(zipPath string) (moduleStatus, error) 
 		}
 	}
 
-	if _, err := readModule(target); err != nil {
+	module, err := readModule(target)
+	if err != nil {
 		_ = os.RemoveAll(target)
 		return moduleStatus{}, err
 	}
 	dropModule(manifest.ID)
-	if _, err := LoadModules(engine.directory); err != nil {
-		return moduleStatus{}, err
-	}
-	status := moduleStatus{moduleManifest: manifest, Installed: true, Root: target}
+	// 只登记本次安装的模块。早先这里走全量 LoadModules，会把所有已装模块
+	// 重新解析、重算摘要、重新编译一遍；模块一多，在手机上装一个包要等几十
+	// 秒，界面就表现为导入后一直转圈。
+	storeModule(module)
+	status := moduleStatus{moduleManifest: module.manifest, Installed: true, Root: target}
 	if module := moduleSource(manifest.ID); module != nil {
 		// 用重新注册后的清单回报，capabilities 已是过滤后的结果。
 		status.moduleManifest = module.manifest
