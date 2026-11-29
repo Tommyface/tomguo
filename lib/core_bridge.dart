@@ -808,9 +808,9 @@ class NativeRepository extends AppRepository {
               : action == 'preload'
               ? 20
               : action == 'modules'
-              ? 30
+              ? 20
               : action == 'installModule' || action == 'removeModule'
-              ? 60
+              ? 30
               : action == 'installFromRegistry'
               ? 180
               : 70,
