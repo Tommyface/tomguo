@@ -215,7 +215,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
     );
     if (picked == null) return;
     final task = () async {
-      var path = picked.path;
+      var path = picked.path ?? '';
       if (path.isEmpty) {
         // 部分文件来源只给内容不给路径，先落到临时目录再交给核心。
         try {
