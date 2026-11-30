@@ -138,31 +138,38 @@ class _SourcesScreenState extends State<SourcesScreen> {
     if (_polling) return;
     _polling = true;
     final epoch = widget.store.profileEpoch;
+    final sources = widget.store.sources;
+    final revisions = {
+      for (final source in sources) source.id: _revisions[source.id] ?? 0,
+    };
     try {
-      await Future.wait([
-        for (final source in widget.store.sources)
-          (() async {
-            final revision = _revisions[source.id] ?? 0;
-            try {
-              final status = await widget.repository.sourceStatus(source.id);
-              if (!mounted ||
-                  epoch != widget.store.profileEpoch ||
-                  revision != (_revisions[source.id] ?? 0)) {
-                return;
-              }
-              setState(() {
-                _statuses[source.id] = status;
-                _errors.remove(source.id);
-              });
-            } catch (error) {
-              if (mounted &&
-                  epoch == widget.store.profileEpoch &&
-                  revision == (_revisions[source.id] ?? 0)) {
-                setState(() => _errors[source.id] = error.toString());
-              }
-            }
-          })(),
+      // 一次 IPC 取全部状态：逐源并发请求会把常驻 worker 池占满，
+      // 结果就是每个源都显示「站源响应超时」。
+      final statuses = await widget.repository.sourceStatuses([
+        for (final source in sources) source.id,
       ]);
+      if (!mounted || epoch != widget.store.profileEpoch) return;
+      final next = <String, SourceStatus>{};
+      for (final source in sources) {
+        if (revisions[source.id] != (_revisions[source.id] ?? 0)) continue;
+        final status = statuses[source.id];
+        if (status != null) next[source.id] = status;
+      }
+      if (next.isEmpty) return;
+      setState(() {
+        _statuses.addAll(next);
+        for (final id in next.keys) {
+          _errors.remove(id);
+        }
+      });
+    } catch (error) {
+      if (mounted && epoch == widget.store.profileEpoch) {
+        setState(() {
+          for (final source in sources) {
+            _errors[source.id] = error.toString();
+          }
+        });
+      }
     } finally {
       _polling = false;
     }
