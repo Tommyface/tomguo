@@ -531,32 +531,35 @@ class _AggregatedHomeScreenState extends State<AggregatedHomeScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _controller,
-    builder: (context, _) => Scaffold(
-      appBar: AppBar(
-        title: Text(_controller.adultView ? '聚合 · 成人' : '聚合'),
-        actions: [
-          TextButton.icon(
-            key: const ValueKey('aggregate-toggle-view'),
-            onPressed: _toggle,
-            icon: Icon(
-              _controller.adultView ? Icons.visibility_off_outlined : Icons.swap_horiz,
-              size: 18,
+  Widget build(BuildContext context) {
+    final body = AggregatedHomeView(
+      repository: widget.repository,
+      store: widget.store,
+      controller: _controller,
+      sources: widget.sources,
+    );
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          title: Text(_controller.adultView ? '聚合 · 成人' : '聚合'),
+          actions: [
+            TextButton.icon(
+              key: const ValueKey('aggregate-toggle-view'),
+              onPressed: _toggle,
+              icon: Icon(
+                _controller.adultView ? Icons.visibility_off_outlined : Icons.swap_horiz,
+                size: 18,
+              ),
+              label: Text(_controller.adultView ? '切回' : '切换'),
             ),
-            label: Text(_controller.adultView ? '切回' : '切换'),
-          ),
-          const SizedBox(width: 8),
-        ],
+            const SizedBox(width: 8),
+          ],
+        ),
+        body: body,
       ),
-      body: AggregatedHomeView(
-        repository: widget.repository,
-        store: widget.store,
-        controller: _controller,
-        sources: widget.sources,
-      ),
-    ),
-  );
+    );
+  }
 }
 
 /// 顶栏「选择站源」按钮：打开多选面板，勾选要进入聚合的站源。
