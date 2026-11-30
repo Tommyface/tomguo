@@ -100,7 +100,11 @@ func providerChapterID(source, sourceID, chapterKey string) string {
 func splitProviderDramaID(id string) (source, sourceID string, ok bool) {
 	source, sourceID, ok = strings.Cut(strings.TrimSpace(id), ":")
 	source = canonicalProviderSource(source)
-	if !ok || strings.TrimSpace(sourceID) == "" || !isHuangguoProviderSource(source) {
+	if !ok || strings.TrimSpace(sourceID) == "" {
+		return "", "", false
+	}
+	// 内置源之外，已安装的 JS 模块源同样携带 source:id 形式的剧集标识。
+	if !isHuangguoProviderSource(source) && moduleSource(source) == nil {
 		return "", "", false
 	}
 	return source, strings.TrimSpace(sourceID), true
