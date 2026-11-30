@@ -18,6 +18,7 @@ import 'detail_screen.dart';
 import 'playback_launch_screen.dart';
 import 'downloads_screen.dart';
 import 'local_store.dart';
+import 'local_video_screen.dart';
 import 'lan_screen.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
@@ -50,11 +51,12 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _recommendationCategory = 'app:recommendations';
-  // v5 四 tab：发现 / 追剧 / 榜单 / 设置。用常量统一语义，避免魔法数字散落。
+  // v6 五 tab：发现 / 追剧 / 本地 / 榜单 / 设置。用常量统一语义，避免魔法数字散落。
   static const int tabDiscover = 0;
   static const int tabFollow = 1;
-  static const int tabRanking = 2;
-  static const int tabSettings = 3;
+  static const int tabLocal = 2;
+  static const int tabRanking = 3;
+  static const int tabSettings = 4;
   final _search = TextEditingController();
   final _scroll = ScrollController();
   Timer? _debounce;
@@ -1333,6 +1335,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         label: Text('追剧'),
                       ),
                       NavigationRailDestination(
+                        icon: Icon(Icons.video_library_outlined),
+                        selectedIcon: Icon(Icons.video_library_rounded),
+                        label: Text('本地'),
+                      ),
+                      NavigationRailDestination(
                         icon: Icon(Icons.leaderboard_outlined),
                         selectedIcon: Icon(Icons.leaderboard_rounded),
                         label: Text('榜单'),
@@ -1372,6 +1379,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: Icon(Icons.bookmark_border_rounded),
                       selectedIcon: Icon(Icons.bookmark_rounded),
                       label: '追剧',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.video_library_outlined),
+                      selectedIcon: Icon(Icons.video_library_rounded),
+                      label: '本地',
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.leaderboard_outlined),
@@ -1468,6 +1480,10 @@ class _HomeScreenState extends State<HomeScreen> {
         onDownload: widget.repository.supportsDownloads && widget.store.canDownload
             ? (drama) => _openDrama(drama, download: true)
             : null,
+      ),
+    tabLocal => LocalVideoScreen(
+        repository: widget.repository,
+        store: widget.store,
       ),
     tabRanking => RankingsScreen(
         repository: widget.repository,
