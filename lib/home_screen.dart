@@ -1484,6 +1484,7 @@ class _HomeScreenState extends State<HomeScreen> {
     tabLocal => LocalVideoScreen(
         repository: widget.repository,
         store: widget.store,
+        embedded: true,
       ),
     tabRanking => RankingsScreen(
         repository: widget.repository,
