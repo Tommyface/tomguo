@@ -213,7 +213,7 @@ class LocalMediaChannel(private val activity: Activity, messenger: BinaryMesseng
     }
 
     private fun thumbnail(id: Long, size: Int): ByteArray? {
-        val bitmap: Bitmap? = runCatching {
+        val bitmap = runCatching {
             val uri = ContentUris.withAppendedId(allVolumesUri(), id)
             if (Build.VERSION.SDK_INT >= 29) {
                 activity.contentResolver.loadThumbnail(uri, Size(size, size), null)
