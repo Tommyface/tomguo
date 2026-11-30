@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +18,18 @@ var moduleDoHEndpoints = []string{
 	"https://dns.alidns.com/resolve",
 	"https://cloudflare-dns.com/dns-query",
 }
+
+// DoH 客户端复用连接，避免每次拨号都重新握手。
+var moduleDoHClient = &http.Client{Timeout: 8 * time.Second}
+
+type moduleDNSCacheEntry struct {
+	ips     []string
+	expires time.Time
+}
+
+var moduleDNSCache sync.Map
+
+const moduleDNSCacheTTL = 3 * time.Minute
 
 type moduleDoHAnswer struct {
 	Status int `json:"Status"`
@@ -35,7 +48,13 @@ func resolveModuleDNS(ctx context.Context, name string) ([]string, error) {
 	if ip := net.ParseIP(name); ip != nil {
 		return []string{name}, nil
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
+	if cached, ok := moduleDNSCache.Load(name); ok {
+		entry := cached.(moduleDNSCacheEntry)
+		if time.Now().Before(entry.expires) {
+			return entry.ips, nil
+		}
+		moduleDNSCache.Delete(name)
+	}
 	var lastErr error
 	for _, endpoint := range moduleDoHEndpoints {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?name="+name+"&type=A", nil)
@@ -44,7 +63,7 @@ func resolveModuleDNS(ctx context.Context, name string) ([]string, error) {
 		}
 		request.Header.Set("Accept", "application/dns-json")
 		request.Header.Set("User-Agent", userAgent)
-		response, err := client.Do(request)
+		response, err := moduleDoHClient.Do(request)
 		if err != nil {
 			lastErr = err
 			continue
@@ -70,6 +89,7 @@ func resolveModuleDNS(ctx context.Context, name string) ([]string, error) {
 			}
 		}
 		if len(out) > 0 {
+			moduleDNSCache.Store(name, moduleDNSCacheEntry{ips: out, expires: time.Now().Add(moduleDNSCacheTTL)})
 			return out, nil
 		}
 		lastErr = errors.New("DoH 没有返回 A 记录")
