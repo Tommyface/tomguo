@@ -2220,33 +2220,37 @@ func (d *Downloader) huangguoWorkerPost(ctx context.Context, target string) ([]b
 
 // huangguoWorkerDo 发出请求：本地 DNS 对 workers.dev 被污染，
 // 用 DoH 解析出的真实 IP 建连，Host 头与 TLS SNI 仍是原域名。
-func (d *Downloader) huangguoWorkerDo(request *http.Request) (*http.Response, error) {
-	client := &http.Client{
-		Timeout: 20 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				host, port, splitErr := net.SplitHostPort(address)
-				if splitErr != nil {
-					return nil, splitErr
+var huangguoWorkerClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(address)
+			if splitErr != nil {
+				return nil, splitErr
+			}
+			ips, lookupErr := resolveModuleDNS(ctx, host)
+			if lookupErr != nil || len(ips) == 0 {
+				return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, network, address)
+			}
+			dialer := &net.Dialer{Timeout: 8 * time.Second}
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+				if dialErr == nil {
+					return conn, nil
 				}
-				ips, lookupErr := resolveModuleDNS(ctx, host)
-				if lookupErr != nil || len(ips) == 0 {
-					return (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, network, address)
-				}
-				dialer := &net.Dialer{Timeout: 8 * time.Second}
-				var lastErr error
-				for _, ip := range ips {
-					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
-					if dialErr == nil {
-						return conn, nil
-					}
-					lastErr = dialErr
-				}
-				return nil, lastErr
-			},
+				lastErr = dialErr
+			}
+			return nil, lastErr
 		},
-	}
-	response, err := client.Do(request)
+	},
+}
+
+func (d *Downloader) huangguoWorkerDo(request *http.Request) (*http.Response, error) {
+	response, err := huangguoWorkerClient.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("黄果 Worker 请求失败: %w", err)
 	}
