@@ -16,10 +16,12 @@ class LocalVideoScreen extends StatefulWidget {
     super.key,
     required this.repository,
     required this.store,
+    this.embedded = false,
   });
 
   final AppRepository repository;
   final LocalStore store;
+  final bool embedded;
 
   @override
   State<LocalVideoScreen> createState() => _LocalVideoScreenState();
@@ -147,28 +149,31 @@ class _LocalVideoScreenState extends State<LocalVideoScreen> {
     final colors = theme.colorScheme;
     final items = _visible;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('本地视频'),
-        actions: [
-          IconButton(
-            tooltip: _grid ? '列表视图' : '网格视图',
-            icon: Icon(_grid ? Icons.view_list_rounded : Icons.grid_view),
-            onPressed: () => setState(() => _grid = !_grid),
-          ),
-          IconButton(
-            tooltip: '排序',
-            icon: const Icon(Icons.sort_rounded),
-            onPressed: _showSortSheet,
-          ),
-          IconButton(
-            tooltip: '重新扫描',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _library.scanning ? null : _rescan,
-          ),
-        ],
-      ),
-      body: Column(
+      appBar: widget.embedded
+          ? null
+          : AppBar(title: const Text('本地视频'), actions: _actions()),
+      body: SafeArea(
+        top: false,
+        child: Column(
         children: [
+          if (widget.embedded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 8, 2),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '本地视频',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  ..._actions(),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: TextField(
@@ -258,9 +263,28 @@ class _LocalVideoScreenState extends State<LocalVideoScreen> {
           ),
           Expanded(child: _body(items, colors)),
         ],
+        ),
       ),
     );
   }
+
+  List<Widget> _actions() => [
+    IconButton(
+      tooltip: _grid ? '列表视图' : '网格视图',
+      icon: Icon(_grid ? Icons.view_list_rounded : Icons.grid_view),
+      onPressed: () => setState(() => _grid = !_grid),
+    ),
+    IconButton(
+      tooltip: '排序',
+      icon: const Icon(Icons.sort_rounded),
+      onPressed: _showSortSheet,
+    ),
+    IconButton(
+      tooltip: '重新扫描',
+      icon: const Icon(Icons.refresh_rounded),
+      onPressed: _library.scanning ? null : _rescan,
+    ),
+  ];
 
   List<String> get _folders {
     final list = _library.folders;
