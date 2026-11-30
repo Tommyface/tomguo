@@ -46,6 +46,31 @@ abstract final class DramaX {
   static const sp4 = 16.0;
   static const sp6 = 24.0;
 
+  // ---------- 玻璃（Liquid Glass 参数） ----------
+  /// 深色玻璃底：rgba(20,20,24,.55)。
+  static const glassTintDark = Color(0x8C141418);
+
+  /// 浅色玻璃底：rgba(255,255,255,.62)。
+  static const glassTintLight = Color(0x9EFFFFFF);
+
+  /// 深色玻璃发丝线：rgba(255,255,255,.14)。
+  static const glassRimDark = Color(0x24FFFFFF);
+
+  /// 浅色玻璃发丝线：rgba(255,255,255,.92)。
+  static const glassRimLight = Color(0xEBFFFFFF);
+
+  /// 顶部 specular 高光：rgba(255,255,255,.22)。
+  static const glassHighlight = Color(0x38FFFFFF);
+
+  /// 玻璃主体模糊 sigma。
+  static const glassBlur = 18.0;
+
+  /// 玻璃外阴影（深色）。
+  static const glassShadowDark = Color(0x59000000);
+
+  /// 玻璃外阴影（浅色）。
+  static const glassShadowLight = Color(0x1A101018);
+
   // ---------- 磨砂强度（sigma 值） ----------
   /// HUD 小条：源信息、音量。
   static const frostHud = 8.0;
@@ -217,4 +242,101 @@ class SignalBars extends StatelessWidget {
       ],
     ),
   );
+}
+
+
+/// 浅色系令牌：与深色版结构一一对应，只换色值与层级表达。
+///
+/// 三条差异：
+/// 1. 品牌色加深到 #D9173B（白底 5.3:1），保证正文可读。
+/// 2. 分层靠白卡片 + 1px 边框 + 柔和阴影，不靠明度差。
+/// 3. 页面底用近白灰 #F5F5F7，避免纯白刺眼。
+abstract final class DramaXLight {
+  static const bg0 = Color(0xFFF5F5F7);
+  static const bg1 = Color(0xFFFFFFFF);
+  static const bg2 = Color(0xFFEFEFF2);
+  static const bg3 = Color(0xFFE8E8EC);
+  static const card = Color(0xFFFFFFFF);
+  static const line = Color(0xFFE8E8EC);
+
+  static const t1 = Color(0xFF141418);
+  static const t2 = Color(0xFF5C5C66);
+  static const t3 = Color(0xFF8E8E99);
+
+  static const brand = Color(0xFFD9173B);
+  static const brand2 = Color(0xFFE8405F);
+  static const cta = Color(0xFFB87A00);
+  static const ctaText = Color(0xFFFFFFFF);
+  static const ok = Color(0xFF1E8E3E);
+  static const warn = Color(0xFFB26A00);
+  static const info = Color(0xFF1668C4);
+  static const purple = Color(0xFF6D4AC4);
+
+  static const shadowSm = [
+    BoxShadow(color: Color(0x0F101018), blurRadius: 2, offset: Offset(0, 1)),
+  ];
+  static const shadowMd = [
+    BoxShadow(color: Color(0x14101018), blurRadius: 12, offset: Offset(0, 4)),
+  ];
+}
+
+/// 玻璃面板：浮动的导航、控件、弹层用。
+///
+/// 遵循 Liquid Glass 原则：只给浮动层，内容卡片保持不透明。
+class GlassSurface extends StatelessWidget {
+  const GlassSurface({
+    super.key,
+    required this.child,
+    this.radius = DramaX.rXl,
+    this.padding = EdgeInsets.zero,
+    this.sigma = DramaX.glassBlur,
+    this.borderRadius,
+  });
+
+  final Widget child;
+  final double radius;
+  final EdgeInsets padding;
+  final double sigma;
+  final BorderRadius? borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final shape = borderRadius ?? BorderRadius.circular(radius);
+    final shadow = dark
+        ? const [
+            BoxShadow(color: DramaX.glassShadowDark, blurRadius: 24, offset: Offset(0, 8)),
+          ]
+        : const [
+            BoxShadow(color: DramaX.glassShadowLight, blurRadius: 24, offset: Offset(0, 8)),
+          ];
+    return ClipRRect(
+      borderRadius: shape,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: dark ? DramaX.glassTintDark : DramaX.glassTintLight,
+            borderRadius: shape,
+            border: Border.all(
+              color: dark ? DramaX.glassRimDark : DramaX.glassRimLight,
+            ),
+            boxShadow: [
+              if (dark)
+                const BoxShadow(
+                  color: DramaX.glassHighlight,
+                  offset: Offset(0, 1),
+                  blurRadius: 0,
+                ),
+              ...shadow,
+            ],
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Padding(padding: padding, child: child),
+          ),
+        ),
+      ),
+    );
+  }
 }
