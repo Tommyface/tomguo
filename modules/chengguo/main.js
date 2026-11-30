@@ -10,7 +10,7 @@ var UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_2) AppleWebKit/537.36 (KH
 function fetchText(url) {
   var response = host.fetch({
     url: url, method: 'GET',
-    headers: { 'User-Agent': UA, Referer: SITE + '/' },
+    headers: { 'User-Agent': UA, Referer: SITE + '/', 'Accept-Encoding': 'identity' },
     timeoutMs: 30000,
   });
   if (!response || response.status < 200 || response.status >= 400) {
