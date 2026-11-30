@@ -107,8 +107,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Set<String> get _scope {
     final selected = _aggregate.selectedSources;
     if (selected.isEmpty) return const <String>{};
-    final known = widget.store.sources.map((source) => source.id).toSet();
-    return selected.where(known.contains).toSet();
+    // 不再拿当前可见站源去裁剪用户的选择。播放返回、模块重载这类时刻
+    // store.sources 会短暂重建，一旦用它过滤，用户勾的 51短剧会被判成
+    // 「不在范围内」，表现出来就是筛选自己取消了、列表跳回全部站源。
+    // 选择本身只在用户操作筛选面板时改变；不可见的源由渲染层过滤。
+    return selected;
   }
 
   bool get _scoped => _scope.isNotEmpty;
@@ -574,6 +577,29 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 筛选范围变化：立刻收敛当前站源并重建，让切换按钮的候选跟着变。
   void _onAggregateChanged() {
     if (!mounted) return;
+    final change = _aggregate.lastChange;
+    if (change == AggregateChange.sources) {
+      // 筛选范围变了，列表必须重新取：只 setState 会让用户看到「勾了 51短剧，
+      // 列表还是全部站源」。当前站源若已落到范围外，_changeSource 会带着
+      // 新范围重新加载，这里不再重复发请求。
+      if (_reconcileScope()) {
+        setState(() {});
+        return;
+      }
+      final group = _group;
+      setState(() {
+        _items = [];
+        _hasMore = true;
+        _submittedQuery = '';
+        _error = null;
+        _loading = true;
+        _loadingMore = false;
+      });
+      _categorySelections[group.id] = '';
+      unawaited(_load(useCache: true));
+      unawaited(_loadCategories());
+      return;
+    }
     _reconcileScope();
     setState(() {});
   }
@@ -621,6 +647,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _items = result.items;
         _hasMore = result.hasMore;
         _submittedQuery = query;
+        // 只有「缓存先出、后台仍在刷新」才保留转圈；其余情况一律收尾。
+        // 之前这里把 cached && !fresh 直接赋给 _loading，一旦后续请求被
+        // 新一代请求顶掉（generation 变化直接 return），_loading 就永远停在
+        // true，界面无限转圈只能重启应用。
         _loading = cached && !result.fresh;
         _loadingMore = false;
         _error = result.warning.isEmpty ? null : result.warning;
@@ -653,6 +683,16 @@ class _HomeScreenState extends State<HomeScreen> {
         _loadingMore = false;
         _error = error.toString();
       });
+    } finally {
+      // 兜底：无论走哪条分支，这一代请求结束时都不能把转圈留在界面上。
+      // 缓存回调可能先把 _loading 置真，若真实请求被取消或抛错在
+      // generation 校验处 return，就必须在这里收口。
+      if (mounted && generation == _generation) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     }
   }
 
@@ -924,15 +964,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 筛选范围变了、当前站源落到范围外时，就地收敛到范围内第一个。
   /// 不收敛的话页面会停在「筛选了 A/B，但正在看 C」的错位状态。
-  void _reconcileScope() {
-    if (!_scoped) return;
-    if (_scope.contains(_source.id)) return;
+  /// 返回 true 表示已经排了一次站源切换（那会自带重新加载），
+  /// 调用方就不必再自己触发一次加载。
+  bool _reconcileScope() {
+    if (!_scoped) return false;
+    if (_scope.contains(_source.id)) return false;
     final first = _scopedSites.firstOrNull;
-    if (first == null) return;
+    if (first == null) return false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scoped || _scope.contains(_source.id)) return;
       _changeSource(first);
     });
+    return true;
   }
 
   @override
