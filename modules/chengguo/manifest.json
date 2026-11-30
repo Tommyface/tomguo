@@ -1,8 +1,8 @@
 {
   "id": "chengguo",
   "name": "橙果短剧",
-  "version": "1.0.0",
-  "description": "橙果短剧：Nuxt SSR 站，目录与详情从内嵌 JSON 数据图解析，播放页含带 auth_key 的 M3U8 直链。",
+  "version": "1.0.1",
+  "description": "橙果短剧：Nuxt SSR 站，目录与详情从内嵌 JSON 数据图解析，播放页含带 auth_key 的 M3U8 直链。请求固定 Accept-Encoding: identity（站点 gzip 路径返回降级页）。",
   "runtime": "js",
   "api": 1,
   "adult": false,
@@ -14,7 +14,7 @@
     "cover"
   ],
   "allowEmptyCatalog": true,
-  "mainSha256": "f973c8a7efa3288d091a91cabfb0a58581c0e746b165e6e5f13f76cc7b0df422",
+  "mainSha256": "188586144829c1bdcced4523827e2999fee354f47c7e95e8f2cc6f4801d596e0",
   "coverHosts": [
     "pic.mmgbaa.cn"
   ]
