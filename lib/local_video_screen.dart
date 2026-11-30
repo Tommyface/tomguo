@@ -151,11 +151,11 @@ class _LocalVideoScreenState extends State<LocalVideoScreen> {
     return Scaffold(
       appBar: widget.embedded
           ? null
-          : AppBar(title: const Text('本地视频'), actions: _actions()),
+          : AppBar(title: const Text('本地视频'), actions: _toolButtons()),
       body: SafeArea(
         top: false,
         child: Column(
-        children: [
+          children: [
           if (widget.embedded)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 6, 8, 2),
@@ -170,7 +170,7 @@ class _LocalVideoScreenState extends State<LocalVideoScreen> {
                       ),
                     ),
                   ),
-                  ..._actions(),
+                  ..._toolButtons(),
                 ],
               ),
             ),
@@ -268,7 +268,7 @@ class _LocalVideoScreenState extends State<LocalVideoScreen> {
     );
   }
 
-  List<Widget> _actions() => [
+  List<Widget> _toolButtons() => [
     IconButton(
       tooltip: _grid ? '列表视图' : '网格视图',
       icon: Icon(_grid ? Icons.view_list_rounded : Icons.grid_view),
