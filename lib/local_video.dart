@@ -41,18 +41,27 @@ class LocalVideoItem {
   DateTime get modified => DateTime.fromMillisecondsSinceEpoch(mtime);
   bool get exists => path.isNotEmpty && File(path).existsSync();
 
-  /// 用于分组与筛选的目录名：优先相册名，其次相对路径首段，最后父目录名。
+  /// 分组名：跳过 Android/media/com.* 与隐藏目录，取最深的有意义段。
+  /// WhatsApp、Telegram 的缓存目录 bucket 常是 "0"/"811" 这类编号，不能用。
+  static const _genericSegments = {'Android', 'media', 'Media'};
+
   String get folder {
-    if (bucket.isNotEmpty) return bucket;
-    if (relPath.isNotEmpty) {
-      final parts = relPath.split('/').where((e) => e.isNotEmpty).toList();
-      if (parts.isNotEmpty) return parts.first;
+    for (final part in relPath.split('/').reversed) {
+      if (part.isEmpty || part.startsWith('.')) continue;
+      if (_genericSegments.contains(part)) continue;
+      if (part.startsWith('com.') || part.startsWith('org.')) continue;
+      return part;
     }
     final index = path.lastIndexOf('/');
-    if (index <= 0) return '';
-    final parent = path.substring(0, index);
-    final cut = parent.lastIndexOf('/');
-    return cut < 0 ? parent : parent.substring(cut + 1);
+    if (index > 0) {
+      final parentPath = path.substring(0, index);
+      final cut = parentPath.lastIndexOf('/');
+      var parent = cut < 0 ? parentPath : parentPath.substring(cut + 1);
+      if (parent.startsWith('.')) parent = parent.substring(1);
+      if (parent.isNotEmpty) return parent;
+    }
+    if (bucket.isNotEmpty && !RegExp(r'^\d+$').hasMatch(bucket)) return bucket;
+    return '';
   }
 
   String get extension {
