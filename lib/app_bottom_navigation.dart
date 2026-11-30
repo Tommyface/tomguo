@@ -21,10 +21,9 @@ class AppBottomNavigation extends StatelessWidget {
     // DramaX：选中态用品牌红，未选中用三级灰。
     // 底色必须跟主题：浅色模式下用浅底，不能固定深色。
     final accent = colors.primary;
-    return Material(
-      color: theme.brightness == Brightness.dark
-          ? DramaX.bg0
-          : colors.surfaceContainerLowest,
+    return GlassSurface(
+      radius: 0,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
       child: SafeArea(
         top: false,
         child: DecoratedBox(
