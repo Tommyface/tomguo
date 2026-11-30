@@ -50,7 +50,9 @@ func (engine *nativeEngine) loadCatalogCache() {
 	}
 	var disk nativeCatalogDisk
 	if json.Unmarshal(body, &disk) == nil && (disk.Version == 2 || disk.Version == 3) {
-		if disk.Catalogs != nil {
+		// 磁盘为空时不要覆盖内存里已经抓到的剧库：旧单文件可能是空的或过期快照，
+		// 一旦覆盖，界面上的部数会从有变 0，看起来就像"更新进度丢了"。
+		if len(disk.Catalogs) > 0 {
 			engine.catalogs = disk.Catalogs
 			for _, items := range engine.catalogs {
 				for index := range items {
@@ -78,7 +80,7 @@ func (engine *nativeEngine) loadCatalogCache() {
 		return
 	}
 	var legacy map[string][]nativeDrama
-	if json.Unmarshal(body, &legacy) == nil && legacy != nil {
+	if json.Unmarshal(body, &legacy) == nil && len(legacy) > 0 {
 		engine.catalogs = legacy
 		for _, items := range engine.catalogs {
 			for index := range items {
