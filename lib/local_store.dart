@@ -681,7 +681,16 @@ class LocalStore extends ChangeNotifier {
           ),
         },
       }, syncUrgent: false);
-      _loadLibrary();
+      _history
+        ..clear()
+        ..addEntries(
+          sorted.take(300).map((item) => MapEntry(item.drama.id, item)),
+        );
+      if (following != null) {
+        _followStates[entry.drama.id] = states[entry.drama.id] as FollowState;
+        _favorites[entry.drama.id] = favorites[entry.drama.id]!;
+      }
+      _lanDocumentCache = null;
       _notify();
     });
   }
