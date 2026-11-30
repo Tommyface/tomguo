@@ -29,7 +29,7 @@
     {
       "id": "chengguo",
       "name": "橙果短剧",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "橙果短剧：Nuxt SSR 站，目录与详情从内嵌 JSON 数据图解析，播放页含带 auth_key 的 M3U8 直链。请求固定 Accept-Encoding: identity（站点 gzip 路径返回降级页）。",
       "minApi": 0,
       "adult": false,
@@ -40,9 +40,9 @@
         "chengguodj.com",
         "api2.chengguodj.com"
       ],
-      "mainSha256": "188586144829c1bdcced4523827e2999fee354f47c7e95e8f2cc6f4801d596e0",
-      "zip": "https://tommyfac.ccwu.cc/tomguo/chengguo-1.0.1.zip",
-      "size": 6443,
+      "mainSha256": "4a18199bb439682be958e6b2ba62622f2d9bdf6cea2d99c3ae80555cfb400d84",
+      "zip": "https://tommyfac.ccwu.cc/tomguo/chengguo-1.0.2.zip",
+      "size": 6451,
       "available": true,
       "state": "active",
       "reason": "",
