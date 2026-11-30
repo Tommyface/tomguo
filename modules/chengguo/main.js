@@ -110,7 +110,7 @@ exports.search = async function (page, query) {
 
 exports.detail = async function (sourceId) {
   var id = String(sourceId || '').trim();
-  if (!/^dj-[a-z0-9]+$/i.test(id)) throw new Error('剧集标识无效');
+  if (!/^[a-z]{2,4}-[a-z0-9]+$/i.test(id)) throw new Error('剧集标识无效');
   var graph = loadGraph(fetchText(SITE + '/drama/' + id));
   var record = null;
   for (var i = 0; i < graph.length && i < 500; i++) {
