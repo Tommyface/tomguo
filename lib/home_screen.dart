@@ -208,8 +208,25 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) await _load(force: true);
   }
 
+  int _updateSignature = 0;
+
   void _updateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final signature = Object.hashAll([
+      for (final group in _sourceGroups)
+        for (final source in group.sources) ...[
+          source.id,
+          _updater.status(source.id)?.running,
+          _updater.status(source.id)?.count,
+          _updater.status(source.id)?.updatedAt,
+          _updater.status(source.id)?.completed,
+          _updater.status(source.id)?.total,
+          _updater.error(source.id),
+        ],
+    ]);
+    if (signature == _updateSignature) return;
+    _updateSignature = signature;
+    setState(() {});
   }
 
   /// 密码锁切换后可见站源会变，这里把当前站源归一化到仍然可见的站源。
@@ -981,6 +998,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
       _reconcileScope();
+      final sourceGroups = _sourceGroups;
       return LayoutBuilder(
       builder: (context, constraints) {
         final television = AppLayout.isTelevision(context);
@@ -999,10 +1017,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? PopupMenuButton<SourceGroup>(
                     key: const ValueKey('source-switch'),
                     tooltip: '切换站源',
-                    enabled: _sourceGroups.length > 1,
+                    enabled: sourceGroups.length > 1,
                     onSelected: _changeGroup,
                     itemBuilder: (_) => [
-                      for (final group in _sourceGroups)
+                      for (final group in sourceGroups)
                         PopupMenuItem(
                           value: group,
                           child: Row(
@@ -1078,7 +1096,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ],
                           ),
-                          if (_sourceGroups.length > 1)
+                          if (sourceGroups.length > 1)
                             const Icon(Icons.expand_more_rounded, size: 18),
                         ],
                       ),
