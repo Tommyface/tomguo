@@ -8,6 +8,34 @@ var DETAIL_RE = new RegExp('/xzyxvd/(\\d+)\\.html', 'i');
 var PLAY_RE = new RegExp('/xzyxvp/(\\d+)n(\\d+)m(\\d+)\\.html', 'i');
 
 // 用 host.parse 拿到 DOM；没有 DOM 适配器时退回正则。
+
+function streamStats(media, referer) {
+  if (!/\.m3u8(?:[?#]|$)/i.test(String(media))) return null;
+  var text;
+  try { text = fetchText(media, referer || media); } catch (e) { return null; }
+  if (!text) return null;
+  var master = text.match(/#EXT-X-STREAM-INF[^\n]*\n([^\n#]+)/i);
+  if (master) {
+    var child = abs(master[1].trim(), media);
+    if (child && child !== media) {
+      try { text = fetchText(child, referer || media); } catch (e) { return null; }
+    }
+  }
+  var segs = (text.match(/#EXTINF/g) || []).length;
+  if (!segs) return null;
+  var total = 0, m, re = /#EXTINF:\s*([\d.]+)/g;
+  while ((m = re.exec(text)) !== null) { total += parseFloat(m[1]) || 0; }
+  return { segments: segs, seconds: total };
+}
+
+function adStreamReason(media, referer) {
+  var s = streamStats(media, referer);
+  if (!s) return '';
+  if (s.segments < 20) return '该线路只有 ' + s.segments + ' 段（约 ' + Math.round(s.seconds) + ' 秒），是广告或预告片';
+  if (s.seconds > 0 && s.seconds < 180) return '该线路总时长仅 ' + Math.round(s.seconds) + ' 秒，是广告或预告片';
+  return '';
+}
+
 function doc(html) {
   if (host.parse) { try { return host.parse(html); } catch (e) {} }
   return null;
@@ -116,10 +144,11 @@ function parseDetail(html, pageUrl) {
   }
   if (!episodes.length) return null;
   episodes.sort(function(a, b) { return a.number - b.number; });
-  var ch = episodes.map(function(e) { return { id: 'faguo:' + (host.dramaId ? '' : '') + e.number, source: 'faguo', sourceId: String(e.number), title: e.title,
+  var ch = episodes.map(function(e) { return { id: 'faguo:' + e.number, source: 'faguo', sourceId: String(e.number), title: e.title,
     videoUrl: 'maccms-play://' + e.number, pageUrl: e.url, referer: SITE + '/', currentEpisode: String(e.number) }; });
-  return { id: 'faguo:' + (arguments[2] || ''), source: 'faguo', title: title, cover: '',
-    episodes: ch.length, totalEpisode: ch.length, episodeCount: ch.length, chapters: ch };
+  var drama = { id: 'faguo:' + (arguments[2] || ''), source: 'faguo', title: title, cover: '',
+    episodes: ch.length, totalEpisode: ch.length, episodeCount: ch.length };
+  return { drama: drama, chapters: ch };
 }
 function attrText(s) { var m = /title=["']([^"']+)["']/i.exec(s); return m ? m[1] : s; }
 function parsePlayMedia(html, pageUrl) {
@@ -169,7 +198,7 @@ exports.detail = async function (sourceId) {
       var url = SITE + candidates[i](id);
       var html = fetchText(url, SITE + '/');
       var d = parseDetail(html, url);
-      if (d) { d.id = 'faguo:' + id; return d; }
+      if (d) { d.drama.id = 'faguo:' + id; d.drama.sourceId = id; return d; }
     } catch (e) { last = e; }
   }
   throw last || new Error('未取到分集');
@@ -185,7 +214,11 @@ exports.resolveMedia = async function (task) {
     seen[url] = true;
     var html = fetchText(url, url);
     var media = parsePlayMedia(html, url);
-    if (media) return { url: media, referer: url };
+    if (media) {
+      var ad = adStreamReason(media, url);
+      if (ad) throw new Error(ad);
+      return { url: media, referer: url };
+    }
     var f = /<iframe\b[^>]*src=["']([^"']+)["']/i.exec(html);
     if (!f) break;
     url = abs(f[1], url);

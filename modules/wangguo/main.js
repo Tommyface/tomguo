@@ -8,6 +8,34 @@ var DETAIL_RE = new RegExp('/vod/(\\d+)\\.html', 'i');
 var PLAY_RE = new RegExp('/play/(\\d+)-(\\d+)-(\\d+)\\.html', 'i');
 
 // 用 host.parse 拿到 DOM；没有 DOM 适配器时退回正则。
+
+function streamStats(media, referer) {
+  if (!/\.m3u8(?:[?#]|$)/i.test(String(media))) return null;
+  var text;
+  try { text = fetchText(media, referer || media); } catch (e) { return null; }
+  if (!text) return null;
+  var master = text.match(/#EXT-X-STREAM-INF[^\n]*\n([^\n#]+)/i);
+  if (master) {
+    var child = abs(master[1].trim(), media);
+    if (child && child !== media) {
+      try { text = fetchText(child, referer || media); } catch (e) { return null; }
+    }
+  }
+  var segs = (text.match(/#EXTINF/g) || []).length;
+  if (!segs) return null;
+  var total = 0, m, re = /#EXTINF:\s*([\d.]+)/g;
+  while ((m = re.exec(text)) !== null) { total += parseFloat(m[1]) || 0; }
+  return { segments: segs, seconds: total };
+}
+
+function adStreamReason(media, referer) {
+  var s = streamStats(media, referer);
+  if (!s) return '';
+  if (s.segments < 20) return '该线路只有 ' + s.segments + ' 段（约 ' + Math.round(s.seconds) + ' 秒），是广告或预告片';
+  if (s.seconds > 0 && s.seconds < 180) return '该线路总时长仅 ' + Math.round(s.seconds) + ' 秒，是广告或预告片';
+  return '';
+}
+
 function doc(html) {
   if (host.parse) { try { return host.parse(html); } catch (e) {} }
   return null;
@@ -185,7 +213,11 @@ exports.resolveMedia = async function (task) {
     seen[url] = true;
     var html = fetchText(url, url);
     var media = parsePlayMedia(html, url);
-    if (media) return { url: media, referer: url };
+    if (media) {
+      var ad = adStreamReason(media, url);
+      if (ad) throw new Error(ad);
+      return { url: media, referer: url };
+    }
     var f = /<iframe\b[^>]*src=["']([^"']+)["']/i.exec(html);
     if (!f) break;
     url = abs(f[1], url);

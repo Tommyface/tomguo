@@ -8,6 +8,34 @@ var DETAIL_RE = new RegExp('/zywview/(\\d+)\\.html', 'i');
 var PLAY_RE = new RegExp('/zywplay/(\\d+)-(\\d+)-(\\d+)\\.html', 'i');
 
 // 用 host.parse 拿到 DOM；没有 DOM 适配器时退回正则。
+
+function streamStats(media, referer) {
+  if (!/\.m3u8(?:[?#]|$)/i.test(String(media))) return null;
+  var text;
+  try { text = fetchText(media, referer || media); } catch (e) { return null; }
+  if (!text) return null;
+  var master = text.match(/#EXT-X-STREAM-INF[^\n]*\n([^\n#]+)/i);
+  if (master) {
+    var child = abs(master[1].trim(), media);
+    if (child && child !== media) {
+      try { text = fetchText(child, referer || media); } catch (e) { return null; }
+    }
+  }
+  var segs = (text.match(/#EXTINF/g) || []).length;
+  if (!segs) return null;
+  var total = 0, m, re = /#EXTINF:\s*([\d.]+)/g;
+  while ((m = re.exec(text)) !== null) { total += parseFloat(m[1]) || 0; }
+  return { segments: segs, seconds: total };
+}
+
+function adStreamReason(media, referer) {
+  var s = streamStats(media, referer);
+  if (!s) return '';
+  if (s.segments < 20) return '该线路只有 ' + s.segments + ' 段（约 ' + Math.round(s.seconds) + ' 秒），是广告或预告片';
+  if (s.seconds > 0 && s.seconds < 180) return '该线路总时长仅 ' + Math.round(s.seconds) + ' 秒，是广告或预告片';
+  return '';
+}
+
 function doc(html) {
   if (host.parse) { try { return host.parse(html); } catch (e) {} }
   return null;
@@ -66,10 +94,11 @@ function parseCardsRegex(html) {
     var id = detailId(m[1]);
     if (!id || seen[id]) continue;
     var inner = m[2];
-    var title = strip((inner.match(/title=["']([^"']+)["']/i) || [])[1] || inner.replace(/<[^>]+>/g, ' '));
+    var tag = m[0];
+    var title = strip((tag.match(/title=["']([^"']+)["']/i) || [])[1] || (inner.match(/title=["']([^"']+)["']/i) || [])[1] || inner.replace(/<[^>]+>/g, ' '));
     if (!title || title.length > 120) continue;
     seen[id] = true;
-    var cm = /(?:src|data-original|data-src)=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i.exec(inner) || /(?:src|data-original|data-src)=["']([^"']+)["']/i.exec(inner);
+    var cm = /(?:src|data-original|data-src)=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i.exec(tag) || /(?:src|data-original|data-src)=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i.exec(inner) || /(?:src|data-original|data-src)=["']([^"']+)["']/i.exec(tag);
     var cover = cm ? abs(cm[1], SITE + '/') : '';
     var rm = /全?(\d{1,3})集/.exec(inner);
     var count = rm ? parseInt(rm[1], 10) : 0;
@@ -98,7 +127,7 @@ function parseCards(html) {
   }
   return parseCardsRegex(html);
 }
-function parseDetail(html, pageUrl) {
+function parseDetail(html, pageUrl, dramaId) {
   var title = '';
   var tm = /<h1[^>]*>([\s\S]{0,300}?)<\/h1>/i.exec(html) || /<title>([\s\S]{0,300}?)<\/title>/i.exec(html);
   if (tm) title = strip(tm[1]).split(/[-_|]/)[0].trim();
@@ -112,13 +141,15 @@ function parseDetail(html, pageUrl) {
     if (!t || /APP|下载|客户端/i.test(t)) continue;
     seen[url] = true;
     var num = epNumber(t) || episodes.length + 1;
+    if (seen['n' + num]) continue;
+    seen['n' + num] = true;
     episodes.push({ title: t, url: url, number: num });
   }
   if (!episodes.length) return null;
   episodes.sort(function(a, b) { return a.number - b.number; });
-  var ch = episodes.map(function(e) { return { id: 'huaguo:' + (host.dramaId ? '' : '') + e.number, source: 'huaguo', sourceId: String(e.number), title: e.title,
+  var ch = episodes.map(function(e) { return { id: 'huaguo:' + dramaId + ':' + e.number, source: 'huaguo', sourceId: String(e.number), title: e.title,
     videoUrl: 'maccms-play://' + e.number, pageUrl: e.url, referer: SITE + '/', currentEpisode: String(e.number) }; });
-  return { id: 'huaguo:' + (arguments[2] || ''), source: 'huaguo', title: title, cover: '',
+  return { id: 'huaguo:' + dramaId, source: 'huaguo', sourceId: dramaId, title: title, cover: '',
     episodes: ch.length, totalEpisode: ch.length, episodeCount: ch.length, chapters: ch };
 }
 function attrText(s) { var m = /title=["']([^"']+)["']/i.exec(s); return m ? m[1] : s; }
@@ -161,14 +192,14 @@ exports.search = async function (page, query) {
 exports.detail = async function (sourceId) {
   var id = String(sourceId || '').trim().replace(/^huaguo:/, '');
   if (!id || !/^\d{1,12}$/.test(id)) throw new Error('剧集 ID 无效');
-  var candidates = [(function (id) { return '/zywview/' + id + '.html'; }),
+  var candidates = ['/zywview/' + id + '.html',
     '/index.php/vod/detail/id/' + id + '.html', '/detail/' + id + '.html', '/vod/' + id + '.html'];
   var last = null;
   for (var i = 0; i < candidates.length; i++) {
     try {
-      var url = SITE + candidates[i](id);
+      var url = SITE + candidates[i];
       var html = fetchText(url, SITE + '/');
-      var d = parseDetail(html, url);
+      var d = parseDetail(html, url, id);
       if (d) { d.id = 'huaguo:' + id; return d; }
     } catch (e) { last = e; }
   }
@@ -185,7 +216,11 @@ exports.resolveMedia = async function (task) {
     seen[url] = true;
     var html = fetchText(url, url);
     var media = parsePlayMedia(html, url);
-    if (media) return { url: media, referer: url };
+    if (media) {
+      var ad = adStreamReason(media, url);
+      if (ad) throw new Error(ad);
+      return { url: media, referer: url };
+    }
     var f = /<iframe\b[^>]*src=["']([^"']+)["']/i.exec(html);
     if (!f) break;
     url = abs(f[1], url);

@@ -1,7 +1,7 @@
 {
   "id": "faguo",
   "name": "发果",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "发果短剧：MacCMS 模板站源，列表/详情/播放全链路采集。",
   "runtime": "js",
   "api": 1,
@@ -13,5 +13,5 @@
     "cover"
   ],
   "allowEmptyCatalog": true,
-  "mainSha256": "607511fc4c377452dc29817e00595e62657965f2a1d75fe55ecaa4566cdb7179"
+  "mainSha256": "c65557d336ff72c6dd3964e32188d7dc7034ba2659e117242ae3c9038cb9c691"
 }
