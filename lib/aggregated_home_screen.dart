@@ -205,8 +205,11 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
     if (cached != null && cached.$1 == key) return cached.$2;
     final ids = <String>[];
     for (final source in widget.sources) {
-      if (_adultSources.contains(source.id) != wantAdult) continue;
-      if (selected.isNotEmpty && !selected.contains(source.id)) continue;
+      if (selected.isNotEmpty) {
+        if (!selected.contains(source.id)) continue;
+      } else if (_adultSources.contains(source.id) != wantAdult) {
+        continue;
+      }
       ids.add(source.id);
     }
     _sourceIdsCache = (key, ids);
