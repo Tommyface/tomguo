@@ -307,7 +307,16 @@ func (p *jsProvider) Detail(ctx context.Context, sourceID string) (Drama, []Chap
 	if err := p.call(ctx, "detail", &result, sourceID); err != nil {
 		return Drama{}, nil, err
 	}
-	return result.Drama, result.Chapters, nil
+	drama := result.Drama
+	if drama.ID == "" && result.FlatID != "" {
+		drama.ID = result.FlatID
+		drama.Source = result.FlatSource
+		drama.SourceID = result.FlatSourceID
+		drama.Title = result.FlatTitle
+		drama.Desc = result.FlatDesc
+		drama.Cover = result.FlatCover
+	}
+	return drama, result.Chapters, nil
 }
 
 func (p *jsProvider) ResolveMedia(ctx context.Context, task Task) (providerMedia, error) {

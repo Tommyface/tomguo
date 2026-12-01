@@ -74,6 +74,13 @@ type jsDramaPage struct {
 type jsDetail struct {
 	Drama    Drama     `json:"drama"`
 	Chapters []Chapter `json:"chapters"`
+
+	FlatID       string `json:"id"`
+	FlatSource   string `json:"source"`
+	FlatSourceID string `json:"sourceId"`
+	FlatTitle    string `json:"title"`
+	FlatDesc     string `json:"desc"`
+	FlatCover    any    `json:"cover"`
 }
 
 type jsMedia struct {
