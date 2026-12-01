@@ -723,14 +723,14 @@ class AggregateToggleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
-    builder: (context, _) => TextButton.icon(
+    builder: (context, _) => IconButton(
       key: const ValueKey('aggregate-toggle-view'),
+      tooltip: controller.adultView ? '切回普通视图' : '切换到成人视图',
       onPressed: () => _toggle(context),
+      color: controller.adultView ? Theme.of(context).colorScheme.error : null,
       icon: Icon(
         controller.adultView ? Icons.visibility_off_outlined : Icons.swap_horiz,
-        size: 18,
       ),
-      label: Text(controller.adultView ? '切回' : '切换'),
     ),
   );
 }
