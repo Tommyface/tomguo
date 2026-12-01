@@ -1460,16 +1460,26 @@ class _HomeScreenState extends State<HomeScreen> {
             action: '去导入插件',
             onRetry: () => _changeTab(tabSettings),
           )
-        : _aggregateFirst
-        ? AggregatedHomeView(
-            key: const ValueKey('aggregate-view-tab'),
-            repository: widget.repository,
-            store: widget.store,
-            controller: _aggregate,
-            sources: _allSites(),
-            catalogRevision: _catalogRevision,
-          )
-        : _catalog(selectionInBody: desktop || television),
+        : Column(
+            children: [
+              if (!television) _searchPanel(),
+              Expanded(
+                child: _aggregateFirst
+                    ? AggregatedHomeView(
+                        key: const ValueKey('aggregate-view-tab'),
+                        repository: widget.repository,
+                        store: widget.store,
+                        controller: _aggregate,
+                        sources: _allSites(),
+                        catalogRevision: _catalogRevision,
+                      )
+                    : _catalog(
+                        selectionInBody: desktop || television,
+                        showSearch: false,
+                      ),
+              ),
+            ],
+          ),
     tabFollow => SavedLibrary(
         key: const ValueKey('saved-tab-follow'),
         repository: widget.repository,
@@ -1501,30 +1511,29 @@ class _HomeScreenState extends State<HomeScreen> {
     _ => const SizedBox.shrink(),
   };
 
-  Widget _catalog({required bool selectionInBody}) {
+  Widget _searchPanel() => CatalogSearchPanel(
+    controller: _search,
+    groupKey: _group.id,
+    hint: _searchHint,
+    visible: _searchVisible,
+    autofocus: true,
+    suggestions: _searchSuggestions ? widget.repository.suggestions : null,
+    onChanged: _searchChanged,
+    onCancel: () => unawaited(widget.repository.cancelSuggestions()),
+    onSearch: _submitSearch,
+    recentSearches: widget.store.recentSearches,
+    onClearRecent: () => saveUserChange(
+      context,
+      widget.store.clearRecentSearches,
+    ),
+  );
+
+  Widget _catalog({required bool selectionInBody, bool showSearch = true}) {
     final items = _visible;
     final television = AppLayout.isTelevision(context);
     return Column(
       children: [
-        if (!television)
-          CatalogSearchPanel(
-            controller: _search,
-            groupKey: _group.id,
-            hint: _searchHint,
-            visible: _searchVisible,
-            autofocus: true,
-            suggestions: _searchSuggestions
-                ? widget.repository.suggestions
-                : null,
-            onChanged: _searchChanged,
-            onCancel: () => unawaited(widget.repository.cancelSuggestions()),
-            onSearch: _submitSearch,
-            recentSearches: widget.store.recentSearches,
-            onClearRecent: () => saveUserChange(
-              context,
-              widget.store.clearRecentSearches,
-            ),
-          ),
+        if (!television && showSearch) _searchPanel(),
         // v5.1：DramaX 红渐变站源状态条（路径 A 融合技法），点击直达站源管理。
         if (widget.store.sources.isNotEmpty && !_searchVisible)
           Padding(
