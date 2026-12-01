@@ -128,8 +128,14 @@ func (engine *nativeEngine) checkSource(ctx context.Context, source string, sele
 	report.Sample = drama.Title
 	var chapter Chapter
 	if !run("分集目录", func() (string, error) {
-		_, id, _ := splitProviderDramaID(drama.ID)
-		_, chapters, err := engine.downloader.GetHuangguoChapters(ctx, source, id)
+		var chapters []Chapter
+		var err error
+		if moduleSource(source) != nil {
+			_, chapters, err = engine.downloader.moduleDetail(ctx, source, drama.ID)
+		} else {
+			_, id, _ := splitProviderDramaID(drama.ID)
+			_, chapters, err = engine.downloader.GetHuangguoChapters(ctx, source, id)
+		}
 		if err != nil {
 			return "", err
 		}
