@@ -94,7 +94,10 @@ func singlePageRankingBoard(board rankingBoard) bool {
 // 只有同名模块接管时才算有实现；模块自带榜单分类的板子由
 // appendModuleRankingBoards 另行生成。
 func nativeRankingBoardSupported(board rankingBoard) bool {
-	return moduleTakesOver(board.Source)
+	if !moduleTakesOver(board.Source) {
+		return false
+	}
+	return board.path != ""
 }
 
 func rankingDramaWithoutImages(drama Drama) Drama {
