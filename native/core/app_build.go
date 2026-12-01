@@ -7,8 +7,28 @@ import (
 
 var errNativeBuildSource = errors.New("当前版本不包含此站源")
 
+// sourceInstalled 判断站源当前是否有可执行实现：已安装模块或仍存在的内置源。
+// S7 之后内置源清单为空，未安装的 id 既不能取目录，也不该进入预热与封面补全队列。
+func sourceInstalled(source string) bool {
+	normalized := canonicalProviderSource(strings.ToLower(strings.TrimSpace(source)))
+	if normalized == "" {
+		return false
+	}
+	if moduleSource(normalized) != nil {
+		return true
+	}
+	_, ok := lookupSourceSpec(normalized)
+	return ok
+}
+
 func nativeSourceAvailable(source string) bool {
-	return isHuangguoProviderSource(canonicalProviderSource(source))
+	normalized := canonicalProviderSource(source)
+	// S7：已安装的 JS 模块接管同名内置源时，即使对应的 Go provider 已删除，
+	// 该源仍然是可访问的；授权白名单必须放行，否则模块路径会在入口被拦掉。
+	if moduleTakesOver(normalized) {
+		return true
+	}
+	return isHuangguoProviderSource(normalized)
 }
 
 func nativeDramaAvailable(drama nativeDrama) bool {
@@ -43,7 +63,15 @@ func nativeAuthorizeInput(input nativeInput) error {
 		}
 	case "rankings":
 		board, found := findRankingBoard(input.Board)
-		if !found || !nativeSourceAvailable(board.Source) {
+		if found {
+			if !nativeSourceAvailable(board.Source) {
+				return errNativeBuildSource
+			}
+			return nil
+		}
+		// 模块榜单板由分类动态生成，ID 形如 <source>-<category>，不在这张内置表里。
+		source, ok := moduleRankingBoardSource(input.Board)
+		if !ok || !nativeSourceAvailable(source) {
 			return errNativeBuildSource
 		}
 	case "catalog", "cached", "categories", "sourceStatus", "sourceJob", "cancelSourceJob":

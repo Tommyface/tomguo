@@ -18,6 +18,7 @@ import 'detail_screen.dart';
 import 'playback_launch_screen.dart';
 import 'downloads_screen.dart';
 import 'local_store.dart';
+import 'local_video_screen.dart';
 import 'lan_screen.dart';
 import 'models.dart';
 import 'remote_widgets.dart';
@@ -50,22 +51,21 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _recommendationCategory = 'app:recommendations';
-  // v5 四 tab：发现 / 追剧 / 榜单 / 设置。用常量统一语义，避免魔法数字散落。
+  // v6 五 tab：发现 / 追剧 / 本地 / 榜单 / 设置。用常量统一语义，避免魔法数字散落。
   static const int tabDiscover = 0;
   static const int tabFollow = 1;
-  static const int tabRanking = 2;
-  static const int tabSettings = 3;
+  static const int tabLocal = 2;
+  static const int tabRanking = 3;
+  static const int tabSettings = 4;
   final _search = TextEditingController();
   final _scroll = ScrollController();
   Timer? _debounce;
   late SourceSite _source;
   bool _allSources = false;
-  // 站源整合：发现页默认走聚合视图，可切回「按站源浏览」。
+  // 站源整合：发现页默认走「同名合并」，同一部剧跨站源合成一条，
+  // 点进详情显示有几条线路；需要看单个站源时切回「按站源浏览」。
   final _aggregate = AggregateController();
-  // 默认走「按站源浏览」（切换按钮），聚合视图是可选模式。
-  // 两套浏览方式同时激活时会互相干扰：聚合视图拉多源、切换按钮拉单源，
-  // 用户设了筛选范围之后更明显（刷新慢、切了源结果不变）。
-  bool _aggregateFirst = false;
+  bool _aggregateFirst = true;
   List<Drama> _items = [];
   bool _loading = true;
   bool _loadingMore = false;
@@ -109,8 +109,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Set<String> get _scope {
     final selected = _aggregate.selectedSources;
     if (selected.isEmpty) return const <String>{};
-    final known = widget.store.sources.map((source) => source.id).toSet();
-    return selected.where(known.contains).toSet();
+    // 不再拿当前可见站源去裁剪用户的选择。播放返回、模块重载这类时刻
+    // store.sources 会短暂重建，一旦用它过滤，用户勾的 51短剧会被判成
+    // 「不在范围内」，表现出来就是筛选自己取消了、列表跳回全部站源。
+    // 选择本身只在用户操作筛选面板时改变；不可见的源由渲染层过滤。
+    return selected;
   }
 
   bool get _scoped => _scope.isNotEmpty;
@@ -207,8 +210,25 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) await _load(force: true);
   }
 
+  int _updateSignature = 0;
+
   void _updateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final signature = Object.hashAll([
+      for (final group in _sourceGroups)
+        for (final source in group.sources) ...[
+          source.id,
+          _updater.status(source.id)?.running,
+          _updater.status(source.id)?.count,
+          _updater.status(source.id)?.updatedAt,
+          _updater.status(source.id)?.completed,
+          _updater.status(source.id)?.total,
+          _updater.error(source.id),
+        ],
+    ]);
+    if (signature == _updateSignature) return;
+    _updateSignature = signature;
+    setState(() {});
   }
 
   /// 密码锁切换后可见站源会变，这里把当前站源归一化到仍然可见的站源。
@@ -576,6 +596,29 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 筛选范围变化：立刻收敛当前站源并重建，让切换按钮的候选跟着变。
   void _onAggregateChanged() {
     if (!mounted) return;
+    final change = _aggregate.lastChange;
+    if (change == AggregateChange.sources) {
+      // 筛选范围变了，列表必须重新取：只 setState 会让用户看到「勾了 51短剧，
+      // 列表还是全部站源」。当前站源若已落到范围外，_changeSource 会带着
+      // 新范围重新加载，这里不再重复发请求。
+      if (_reconcileScope()) {
+        setState(() {});
+        return;
+      }
+      final group = _group;
+      setState(() {
+        _items = [];
+        _hasMore = true;
+        _submittedQuery = '';
+        _error = null;
+        _loading = true;
+        _loadingMore = false;
+      });
+      _categorySelections[group.id] = '';
+      unawaited(_load(useCache: true));
+      unawaited(_loadCategories());
+      return;
+    }
     _reconcileScope();
     setState(() {});
   }
@@ -623,6 +666,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _items = result.items;
         _hasMore = result.hasMore;
         _submittedQuery = query;
+        // 只有「缓存先出、后台仍在刷新」才保留转圈；其余情况一律收尾。
+        // 之前这里把 cached && !fresh 直接赋给 _loading，一旦后续请求被
+        // 新一代请求顶掉（generation 变化直接 return），_loading 就永远停在
+        // true，界面无限转圈只能重启应用。
         _loading = cached && !result.fresh;
         _loadingMore = false;
         _error = result.warning.isEmpty ? null : result.warning;
@@ -655,6 +702,16 @@ class _HomeScreenState extends State<HomeScreen> {
         _loadingMore = false;
         _error = error.toString();
       });
+    } finally {
+      // 兜底：无论走哪条分支，这一代请求结束时都不能把转圈留在界面上。
+      // 缓存回调可能先把 _loading 置真，若真实请求被取消或抛错在
+      // generation 校验处 return，就必须在这里收口。
+      if (mounted && generation == _generation) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     }
   }
 
@@ -926,20 +983,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 筛选范围变了、当前站源落到范围外时，就地收敛到范围内第一个。
   /// 不收敛的话页面会停在「筛选了 A/B，但正在看 C」的错位状态。
-  void _reconcileScope() {
-    if (!_scoped) return;
-    if (_scope.contains(_source.id)) return;
+  /// 返回 true 表示已经排了一次站源切换（那会自带重新加载），
+  /// 调用方就不必再自己触发一次加载。
+  bool _reconcileScope() {
+    if (!_scoped) return false;
+    if (_scope.contains(_source.id)) return false;
     final first = _scopedSites.firstOrNull;
-    if (first == null) return;
+    if (first == null) return false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scoped || _scope.contains(_source.id)) return;
       _changeSource(first);
     });
+    return true;
   }
 
   @override
   Widget build(BuildContext context) {
       _reconcileScope();
+      final sourceGroups = _sourceGroups;
       return LayoutBuilder(
       builder: (context, constraints) {
         final television = AppLayout.isTelevision(context);
@@ -958,10 +1019,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ? PopupMenuButton<SourceGroup>(
                     key: const ValueKey('source-switch'),
                     tooltip: '切换站源',
-                    enabled: _sourceGroups.length > 1,
+                    enabled: sourceGroups.length > 1,
                     onSelected: _changeGroup,
                     itemBuilder: (_) => [
-                      for (final group in _sourceGroups)
+                      for (final group in sourceGroups)
                         PopupMenuItem(
                           value: group,
                           child: Row(
@@ -1037,7 +1098,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ],
                           ),
-                          if (_sourceGroups.length > 1)
+                          if (sourceGroups.length > 1)
                             const Icon(Icons.expand_more_rounded, size: 18),
                         ],
                       ),
@@ -1196,10 +1257,10 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                         child: const Text('更新剧库'),
                       ),
-                    if (_tab == tabDiscover)
-                      PopupMenuItem(
+                    if (_tab == tabDiscover && !_aggregateFirst)
+                      const PopupMenuItem(
                         value: 'aggregate',
-                        child: Text(_aggregateFirst ? '按站源浏览' : '聚合视图'),
+                        child: Text('切换到同名合并'),
                       ),
                     if (widget.repository.supportsSourceManagement)
                       const PopupMenuItem(
@@ -1274,6 +1335,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         label: Text('追剧'),
                       ),
                       NavigationRailDestination(
+                        icon: Icon(Icons.video_library_outlined),
+                        selectedIcon: Icon(Icons.video_library_rounded),
+                        label: Text('本地'),
+                      ),
+                      NavigationRailDestination(
                         icon: Icon(Icons.leaderboard_outlined),
                         selectedIcon: Icon(Icons.leaderboard_rounded),
                         label: Text('榜单'),
@@ -1313,6 +1379,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: Icon(Icons.bookmark_border_rounded),
                       selectedIcon: Icon(Icons.bookmark_rounded),
                       label: '追剧',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.video_library_outlined),
+                      selectedIcon: Icon(Icons.video_library_rounded),
+                      label: '本地',
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.leaderboard_outlined),
@@ -1409,6 +1480,11 @@ class _HomeScreenState extends State<HomeScreen> {
         onDownload: widget.repository.supportsDownloads && widget.store.canDownload
             ? (drama) => _openDrama(drama, download: true)
             : null,
+      ),
+    tabLocal => LocalVideoScreen(
+        repository: widget.repository,
+        store: widget.store,
+        embedded: true,
       ),
     tabRanking => RankingsScreen(
         repository: widget.repository,

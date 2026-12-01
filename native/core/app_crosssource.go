@@ -44,18 +44,8 @@ const (
 
 // crossSourceOrder 是可搜索站源的固定顺序：先跑实测稳定的，再跑可能超时的。
 // 运行时安装的 JS 站源模块会追加在末尾（见 moduleCrossSourceOrder）。
-var crossSourceOrder = []string{
-	sourceChengguo,
-	sourceHuangju,
-	sourceGuipian,
-	sourceHanxiaoquan,
-	sourceDuanju51,
-	sourceHuangdou,
-	sourceHema,
-	sourceEZDMW,
-	sourceSorani,
-	sourceHongguo,
-}
+// 主程序不内置任何站源，换源只走用户导入的模块。
+var crossSourceOrder = []string{}
 
 // moduleCrossSourceOrder 返回已安装模块的站源 id，按注册顺序稳定排序。
 func moduleCrossSourceOrder() []string {
@@ -74,42 +64,12 @@ func moduleCrossSourceOrder() []string {
 // crossSourceSearch 用各站源自己的搜索入口。返回空表示该源搜不到。
 func (d *Downloader) crossSourceSearch(ctx context.Context, source, query string) ([]Drama, error) {
 	switch source {
-	case sourceChengguo:
-		items, _, err := d.fetchChengguoCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceHuangju:
-		items, _, err := d.fetchHuangjuCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceGuipian:
-		items, _, err := d.fetchGuipianCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceHanxiaoquan:
-		items, _, err := d.fetchHanxiaoquanCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceDuanju51:
-		items, _, err := d.fetchDuanju51CatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceHema:
-		items, _, err := d.fetchHemaCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceEZDMW:
-		items, _, err := d.fetchEZDMWCatalogPage(ctx, 1, "", query)
-		return items, err
-	case sourceSorani:
-		items, _, err := d.fetchSoraniCatalogPage(ctx, 1, "", query)
-		return items, err
 	case sourceYeguo:
 		items, _, err := d.fetchYeguoCatalogPage(ctx, 1, "", query)
 		return items, err
 	case sourceDSD:
 		items, _, err := d.fetchDSDCatalogPage(ctx, 1, "", query)
 		return items, err
-	case sourceHongguo:
-		entry, err := d.searchHongguoDramas(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		return entry.Dramas, nil
 	default:
 		// 已安装的 JS 站源模块。
 		if moduleSource(source) != nil {
@@ -221,7 +181,7 @@ func (engine *nativeEngine) nativeCrossSource(ctx context.Context, input nativeI
 		wg        sync.WaitGroup
 	)
 	sem := make(chan struct{}, 3) // 并发 3，别把站点打急
-	for _, source := range append(crossSourceOrder, moduleCrossSourceOrder()...) {
+	for _, source := range aggregateSourceIDs() {
 		source := source
 		wg.Add(1)
 		go func() {

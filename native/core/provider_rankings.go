@@ -34,14 +34,9 @@ var rankingBoards = []rankingBoard{
 	{ID: "huangguo-hot", Source: sourceHuangguoAI, Name: "热播榜", Description: "黄果站点热播 TOP 20；每日更新。", path: "hot"},
 	{ID: "huangguo-recommend", Source: sourceHuangguoAI, Name: "推荐榜", Description: "黄果站点推荐 TOP 20。", path: "recommend"},
 	{ID: "huangguo-potential", Source: sourceHuangguoAI, Name: "潜力榜", Description: "黄果站点潜力 TOP 20。", path: "potential"},
-	{ID: "huangju-hot", Source: sourceHuangju, Name: "热门榜", Description: "剧果目录热门顺序，按源站返回顺序展示。"},
-	{ID: "huangju-new", Source: sourceHuangju, Name: "最新榜", Description: "剧果最新目录顺序，按源站返回顺序展示。", path: huangjuNewestCategory},
 	{ID: "yeguo-recommend", Source: sourceYeguo, Name: "目录榜", Description: "野果默认目录顺序，按源站返回顺序展示。"},
 	{ID: "dsd-catalog", Source: sourceDSD, Name: "目录榜", Description: "帝果分类目录聚合顺序，按源站返回顺序展示。"},
 	// 参考 zhenguojianTV v0.8.31：51短剧改版后的三张单页榜。
-	{ID: "51duanju-total", Source: sourceDuanju51, Name: "热播榜", Description: "51短剧当前热播 TOP 20。", upstreamKey: "total"},
-	{ID: "51duanju-week", Source: sourceDuanju51, Name: "推荐榜", Description: "51短剧编辑推荐 TOP 20。", upstreamKey: "week"},
-	{ID: "51duanju-month", Source: sourceDuanju51, Name: "潜力榜", Description: "51短剧潜力新剧 TOP 20。", upstreamKey: "month"},
 }
 
 type rankingItem struct {
@@ -94,13 +89,12 @@ func singlePageRankingBoard(board rankingBoard) bool {
 
 // nativeRankingBoardSupported 判断该榜单的站源在当前构建里有没有真实抓取实现。
 // 没有实现的榜单项不能在 UI 里出现，否则点了只会报错。
+//
+// S7 之后内置榜单源（hongguo/huangdou/huangju）的 Go 实现已全部移除，
+// 只有同名模块接管时才算有实现；模块自带榜单分类的板子由
+// appendModuleRankingBoards 另行生成。
 func nativeRankingBoardSupported(board rankingBoard) bool {
-	switch board.Source {
-	case sourceHongguo, sourceHuangdou, sourceHuangju, sourceDuanju51:
-		return true
-	default:
-		return false
-	}
+	return moduleTakesOver(board.Source)
 }
 
 func rankingDramaWithoutImages(drama Drama) Drama {
@@ -176,6 +170,9 @@ func (d *Downloader) loadRankingPage(ctx context.Context, board rankingBoard, pa
 }
 
 func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, page int) (rankingPage, error) {
+	if moduleTakesOver(board.Source) {
+		return d.fetchModuleRankingPage(ctx, board, page)
+	}
 	switch board.Source {
 	case sourceHongguo:
 		return d.fetchHongguoRankingPage(ctx, board, page)
@@ -198,31 +195,138 @@ func (d *Downloader) fetchRankingPage(ctx context.Context, board rankingBoard, p
 		return parseHuangguoRanking(body, board)
 	case sourceHuangju, sourceYeguo, sourceDSD:
 		return d.fetchCatalogRankingPage(ctx, board, page)
-	case sourceDuanju51:
-		// 51短剧改版后为 /ranks/{hot,recommend,potential}/ 三张单页榜。
-		if page != 1 {
-			return rankingPage{}, errors.New("该榜单只有一页")
-		}
-		path := "/ranks/hot/"
-		switch board.upstreamKey {
-		case "week":
-			path = "/ranks/recommend/"
-		case "month":
-			path = "/ranks/potential/"
-		}
-		body, err := d.fetchDuanju51Page(ctx, path)
-		if err != nil {
-			return rankingPage{}, err
-		}
-		result, err := buildDuanju51Ranking(duanju51CardDramas(body), board, page)
-		if err != nil {
-			return rankingPage{}, err
-		}
-		result.HasMore, result.TotalPages = false, 1
-		return result, nil
 	default:
 		return rankingPage{}, fmt.Errorf("不支持的榜单站源 %s", board.Source)
 	}
+}
+
+// fetchModuleRankingPage 用模块的目录能力实现榜单：模块分类里带「榜」的
+// 分类会被登记为榜单板，这里按分类名取目录第一页作为榜单内容。
+func (d *Downloader) fetchModuleRankingPage(ctx context.Context, board rankingBoard, page int) (rankingPage, error) {
+	if page != 1 {
+		return rankingPage{}, errors.New("该榜单只有一页")
+	}
+	category := board.path
+	if category == "" {
+		return rankingPage{}, errors.New("榜单分类缺失")
+	}
+	items, _, err := d.moduleCatalog(ctx, board.Source, 1, category, "")
+	if err != nil {
+		return rankingPage{}, err
+	}
+	out := rankingPage{BoardID: board.ID, Page: 1}
+	for index, drama := range items {
+		out.Items = append(out.Items, rankingItem{Rank: index + 1, Drama: drama})
+	}
+	out.TotalPages = 1
+	return out, nil
+}
+
+// cachedModuleRankingBoards 只用已缓存的分类登记模块榜单板。
+//
+// 榜单板列表在首屏就要返回，绝不能在这里跑模块 JS：慢源单次分类要几十秒，
+// 会拖住启动；更要命的是超时打断 goja 后实例必须重建，混进启动路径就会
+// 让整个应用起不来。分类缓存 categoryOptions 已经随剧库落盘并在冷启动
+// 恢复，这里直接读它即可，用户浏览过某站源后它的榜单板就自动出现。
+func (engine *nativeEngine) cachedModuleRankingBoards(boards []rankingBoard) []rankingBoard {
+	seen := make(map[string]bool, len(boards))
+	for _, board := range boards {
+		seen[board.ID] = true
+	}
+	engine.mu.Lock()
+	cached := make(map[string][]nativeCategory, len(engine.categoryOptions))
+	for source, categories := range engine.categoryOptions {
+		cached[source] = categories
+	}
+	engine.mu.Unlock()
+	for source, categories := range cached {
+		source = canonicalProviderSource(source)
+		if source == "" || !moduleTakesOver(source) || isRetiredSource(source) {
+			continue
+		}
+		for _, category := range categories {
+			if category.ID == "" || !strings.Contains(category.Name, "榜") {
+				continue
+			}
+			id := source + "-" + category.ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			boards = append(boards, rankingBoard{
+				ID: id, Source: source, Name: category.Name,
+				Description: source + "站点「" + category.Name + "」实时顺序。",
+				path:        category.ID,
+			})
+		}
+	}
+	return boards
+}
+
+// appendModuleRankingBoards 把模块里带「榜」的分类登记成榜单板。
+//
+// 内置榜单源在 S7 已全部移除，硬编码白名单会让榜单永远为空。模块只要
+// 暴露了榜单分类（如 51短剧的「热播榜」），就直接变成可点的榜单板，
+// 数据走 moduleCatalog，不依赖任何 Go 侧站点实现。
+//
+// 这条路径会真跑模块 JS，只能在用户主动打开榜单时调用，不能进首屏。
+func (engine *nativeEngine) appendModuleRankingBoards(boards []rankingBoard) []rankingBoard {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return engine.appendModuleRankingBoardsWith(ctx, boards)
+}
+
+func (engine *nativeEngine) appendModuleRankingBoardsWith(ctx context.Context, boards []rankingBoard) (out []rankingBoard) {
+	out = boards
+	defer func() {
+		if recover() != nil {
+			out = boards
+		}
+	}()
+	seen := make(map[string]bool, len(boards))
+	for _, board := range boards {
+		seen[board.ID] = true
+	}
+	for _, manifest := range ModuleManifests() {
+		source := canonicalProviderSource(manifest.ID)
+		if source == "" || !moduleTakesOver(source) || isRetiredSource(source) {
+			continue
+		}
+		categories, err := engine.downloader.moduleCategories(ctx, source, false)
+		if err != nil {
+			continue
+		}
+		for _, category := range categories {
+			if category.ID == "" || !strings.Contains(category.Name, "榜") {
+				continue
+			}
+			id := source + "-" + category.ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, rankingBoard{
+				ID: id, Source: source, Name: category.Name,
+				Description: manifest.Name + "站点「" + category.Name + "」实时顺序。",
+				path:        category.ID,
+			})
+		}
+	}
+	return out
+}
+
+// moduleRankingBoardSource 从模块榜单板 ID（<source>-<category>）解析出站源。
+func moduleRankingBoardSource(boardID string) (string, bool) {
+	for _, manifest := range ModuleManifests() {
+		source := canonicalProviderSource(manifest.ID)
+		if source == "" {
+			continue
+		}
+		if strings.HasPrefix(boardID, source+"-") && len(boardID) > len(source)+1 {
+			return source, true
+		}
+	}
+	return "", false
 }
 
 func (d *Downloader) fetchCatalogRankingPage(ctx context.Context, board rankingBoard, page int) (rankingPage, error) {
@@ -246,8 +350,6 @@ func (d *Downloader) fetchCatalogRankingPage(ctx context.Context, board rankingB
 	var more bool
 	var err error
 	switch board.Source {
-	case sourceHuangju:
-		items, more, err = d.fetchHuangjuCatalogPage(ctx, page, category, "")
 	case sourceYeguo:
 		items, more, err = d.fetchYeguoCatalogPage(ctx, page, category, "")
 	case sourceDSD:

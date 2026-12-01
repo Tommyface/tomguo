@@ -59,6 +59,13 @@ String _nativeRequest(String body) {
   }
 }
 
+/// 一个常驻 worker：isolate 句柄留着，超时才能真的杀掉它。
+class _Worker {
+  const _Worker(this.isolate, this.port);
+  final Isolate isolate;
+  final SendPort port;
+}
+
 /// 常驻 isolate 工作池。
 ///
 /// Isolate.run 每次调用都要 spawn + 重新 lookup 动态库符号，低频无感，
@@ -67,14 +74,22 @@ String _nativeRequest(String body) {
 /// worker 直接丢弃，下次重新 spawn，避免脏状态串到下一次请求。
 abstract final class _NativeWorkers {
   static const int _maxIdle = 8;
-  static final List<SendPort> _idle = <SendPort>[];
+  static final List<_Worker> _idle = <_Worker>[];
+  // 管理类动作（modules / 安装 / 卸载）不能被数据拉取堵住：慢源一次
+  // 请求就能占满共享池，冷启动的模块注册会排在后面直到超时。
+  static final List<_Worker> _adminIdle = <_Worker>[];
 
-  static Future<String> request(String body, {required Duration timeout}) async {
-    final worker = _idle.isNotEmpty ? _idle.removeLast() : await _spawn();
+  static Future<String> request(
+    String body, {
+    required Duration timeout,
+    bool dedicated = false,
+  }) async {
+    final pool = dedicated ? _adminIdle : _idle;
+    final worker = pool.isNotEmpty ? pool.removeLast() : await _spawn();
     final reply = ReceivePort();
     var reusable = false;
     try {
-      worker.send((body, reply.sendPort));
+      worker.port.send((body, reply.sendPort));
       final result = await reply.first.timeout(timeout)
           as ({String? value, Object? error, StackTrace? stack});
       reusable = true; // 得到应答说明 worker 已空闲，可以复用。
@@ -86,14 +101,35 @@ abstract final class _NativeWorkers {
       reply.close();
       // 超时/异常时丢弃该 worker：任务仍可能在那边跑，归还会让后续请求
       // 排队到它后面，反而放大一次超时的代价。
-      if (reusable && _idle.length < _maxIdle) _idle.add(worker);
+      //
+      // 丢弃必须真的杀掉 isolate。只从池里移除不 kill 的话，每次超时都会
+      // 留下一个还在跑 Go 请求的 isolate，慢源连着超时几次就攒下一堆，
+      // 之后 spawn 越来越慢直到彻底起不来——表现出来就是管理页一直转圈。
+      if (reusable) {
+        if (pool.length < _maxIdle) pool.add(worker);
+      } else {
+        // 不能用 immediate：核心调用是同步 CGO，isolate 正卡在调用里，
+        // 立刻杀掉会让 Go 侧线程在调用中途消失，之后所有核心请求永久
+        // 超时（表现就是导入一次模块后列表再也读不出来）。
+        // beforeNextEvent 会等当前调用返回后再回收。
+        worker.isolate.kill(priority: Isolate.beforeNextEvent);
+      }
     }
   }
 
-  static Future<SendPort> _spawn() async {
+  static Future<_Worker> _spawn() async {
     final ready = ReceivePort();
-    await Isolate.spawn(_serve, ready.sendPort);
-    return await ready.first as SendPort;
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(_serve, ready.sendPort);
+      final port = await ready.first.timeout(const Duration(seconds: 10)) as SendPort;
+      return _Worker(isolate, port);
+    } catch (_) {
+      isolate?.kill(priority: Isolate.immediate);
+      rethrow;
+    } finally {
+      ready.close();
+    }
   }
 
   static void _serve(SendPort ready) {
@@ -112,11 +148,7 @@ abstract final class _NativeWorkers {
         try {
           reply.send((value: null, error: error, stack: stack));
         } catch (_) {
-          reply.send((
-            value: null,
-            error: RemoteError('$error', '$stack'),
-            stack: stack,
-          ));
+          // 调用方已经超时关闭端口，这里没有接收方，丢弃即可。
         }
       }
     });
@@ -728,6 +760,7 @@ class NativeRepository extends AppRepository {
         'prepareCover',
         'detail',
         'metadata',
+        'stream',
         'resolve',
         'preload',
         'prepareHandoff',
@@ -751,12 +784,20 @@ class NativeRepository extends AppRepository {
           }.contains(action)) {
         _downloadPermission();
       }
-      if (action == 'resolve' && access != null && !access!.canDownload) {
+      if ((action == 'resolve' || action == 'stream') &&
+          access != null &&
+          !access!.canDownload) {
         input['force'] = true;
       }
       final body = jsonEncode(input);
       final encoded = await _NativeWorkers.request(
         body,
+        dedicated: const {
+          'modules',
+          'installModule',
+          'installFromRegistry',
+          'removeModule',
+        }.contains(action),
         timeout: Duration(
           seconds: action == 'moveDownloads'
               ? 620
@@ -766,6 +807,12 @@ class NativeRepository extends AppRepository {
               ? 15
               : action == 'preload'
               ? 20
+              : action == 'modules'
+              ? 20
+              : action == 'installModule' || action == 'removeModule'
+              ? 30
+              : action == 'installFromRegistry'
+              ? 180
               : 70,
         ),
       );
@@ -942,7 +989,7 @@ class NativeRepository extends AppRepository {
     bool sourcesTagged = false,
   }) async {
     final data = await _call({
-      'action': 'aggregateCatalog',
+      'action': 'aggregate',
       'sources': sources,
       'page': page,
       'contentKind': kind,
@@ -963,7 +1010,8 @@ class NativeRepository extends AppRepository {
     bool sourcesTagged = false,
   }) async => AggregatePage.fromJson(
     await _call({
-      'action': 'aggregateCached',
+      'action': 'aggregate',
+      'mode': 'instant',
       'sources': sources,
       'contentKind': kind,
       'adultView': adultView,
@@ -978,7 +1026,8 @@ class NativeRepository extends AppRepository {
     bool adultView = false,
   }) async {
     final data = await _call({
-      'action': 'aggregateSources',
+      'action': 'aggregate',
+      'stage': 'sources',
       'sources': sources,
       'query': item.title,
       'aggregateKey': item.key,
@@ -1088,7 +1137,8 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async => PlaybackPlan.fromJson(
     await _call({
-      'action': 'resolve',
+      'action': 'stream',
+      'stage': 'resolve',
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
@@ -1100,7 +1150,8 @@ class NativeRepository extends AppRepository {
   Future<PlaybackPlan> fallback(PlaybackPlan current) async =>
       PlaybackPlan.fromJson(
         await _call({
-          'action': 'fallback',
+          'action': 'stream',
+          'stage': 'fallback',
           'session': current.session,
           'sequence': ++_playbackSequence,
         }),
@@ -1244,7 +1295,8 @@ class NativeRepository extends AppRepository {
     int quality = 0,
   }) async => PlaybackPlan.fromJson(
     await _call({
-      'action': 'resolve',
+      'action': 'stream',
+      'stage': 'resolve',
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,

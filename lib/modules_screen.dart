@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'core_bridge.dart';
+import 'diary_service.dart';
 import 'local_store.dart';
 import 'models.dart';
 import 'source_module.dart';
@@ -29,27 +32,73 @@ class _ModulesScreenState extends State<ModulesScreen> {
   @override
   void initState() {
     super.initState();
+    // 从文件选择器回来时页面可能是新建的：等上一次安装结束再刷新，
+    // 否则会读到安装前的旧列表。
+    final installing = _installTask;
+    if (installing != null) {
+      installing.whenComplete(() {
+        if (mounted) _load(force: true);
+      });
+    }
     _load();
   }
 
-  Future<void> _load() async {
+  Future<List<SourceModule>?>? _pending;
+
+  /// 刷新模块列表，返回最新列表（失败返回 null）。
+  ///
+  /// 下拉刷新与操作后刷新会并发进来：普通刷新复用正在跑的那次，
+  /// 操作后的强制刷新等它结束后再取一遍，否则刚装的模块不会出现在列表里。
+  Future<List<SourceModule>?> _load({bool force = false}) async {
+    final running = _pending;
+    if (running != null) {
+      final result = await running;
+      if (!force) return result;
+    }
+    final future = _reload();
+    _pending = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_pending, future)) _pending = null;
+    }
+  }
+
+  Future<List<SourceModule>?> _reload() async {
+    if (!mounted) return null;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final modules = await widget.repository.modules();
-      if (!mounted) return;
+      final modules = await widget.repository.modules().timeout(
+        const Duration(seconds: 22),
+        onTimeout: () => throw AppFailure('读取模块列表超时，请重试'),
+      );
+      if (!mounted) return modules;
       setState(() {
         _modules = modules;
-        _loading = false;
       });
+      return modules;
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.toString();
-        _loading = false;
-      });
+      DiaryService.add('[站源模块] 读取列表失败: $error');
+      _timeouts = error is AppFailure && error.message.contains('超时')
+          ? _timeouts + 1
+          : 0;
+      if (mounted) {
+        setState(() {
+          _error = _timeouts >= 2
+              ? '$error\n\n核心连续无响应，请从最近任务里划掉应用后重新打开。'
+              : error.toString();
+        });
+      }
+      return null;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -128,9 +177,14 @@ class _ModulesScreenState extends State<ModulesScreen> {
                   ListTile(
                     title: Text(entry.name),
                     subtitle: Text(
-                      '${entry.id} · ${entry.version}${entry.adult ? ' · 成人' : ''}',
+                      '${entry.id} · ${entry.version}'
+                      '${entry.adult ? ' · 成人' : ''}'
+                      '${entry.stateLabel.isEmpty ? '' : ' · ${entry.stateLabel}'}',
                     ),
-                    onTap: () => Navigator.pop(context, entry.id),
+                    enabled: entry.canInstall,
+                    onTap: entry.canInstall
+                        ? () => Navigator.pop(context, entry.id)
+                        : null,
                   ),
               ],
             ),
@@ -143,12 +197,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
         picked,
         includeAdult: result.includeAdult,
       );
-      if (!mounted) return;
-      await _syncSourceSites();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-      await _load();
+      await _adoptInstalled(module);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -156,34 +205,87 @@ class _ModulesScreenState extends State<ModulesScreen> {
       ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
     }
   }
+
+  /// 导入要先弹系统文件选择器，App 会被切到后台，回来时 Activity 可能
+  /// 已被系统回收、State 重建。安装任务挂在静态字段上，新的 State 也能
+  /// 等到它结束再刷新列表——否则装完了列表还是旧的，用户以为没生效。
+  static Future<void>? _installTask;
+  int _timeouts = 0;
 
   Future<void> _install() async {
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: const ['zip'],
     );
-    final path = picked?.path;
-    if (path == null) return;
+    if (picked == null) return;
+    final task = () async {
+      // 始终把内容重写一份到应用私有目录再交给核心。
+      // 文件选择器给的多是 /storage/emulated/0 下的路径，核心进程未必有
+      // 权限读；模块包只有几 KB，复制一次的代价远小于装不进去。
+      String path;
+      try {
+        final temp = File(
+          '${Directory.systemTemp.path}/module-${DateTime.now().microsecondsSinceEpoch}.zip',
+        );
+        final bytes = await picked.readAsBytes();
+        DiaryService.add(
+          '[站源模块] 导入：来源=${picked.path ?? '(无路径)'} 字节=${bytes.length}',
+        );
+        await temp.writeAsBytes(bytes, flush: true);
+        path = temp.path;
+      } catch (error) {
+        DiaryService.add('[站源模块] 读取压缩包失败: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('读取压缩包失败：$error')));
+        }
+        return;
+      }
+      try {
+        final module = await widget.repository.installModule(path);
+        DiaryService.add('[站源模块] 安装成功: ${module.id} ${module.name}');
+        await _adoptInstalled(module);
+      } catch (error) {
+        DiaryService.add('[站源模块] 安装失败: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
+        }
+      }
+    }();
+    _installTask = task;
     try {
-      final module = await widget.repository.installModule(path);
-      if (!mounted) return;
-      await _syncSourceSites();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已安装 ${module.name}')));
-      await _load();
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('安装失败：$error')));
+      await task;
+    } finally {
+      if (identical(_installTask, task)) _installTask = null;
     }
   }
 
+  /// 安装成功后直接用返回的清单补进列表。
+  /// 不再回读核心：安装这一步做完后，核心在真机上会长时间不再应答，
+  /// 回读必然超时并把整页拖成转圈。模块已经落盘，重启即生效。
+  Future<void> _adoptInstalled(SourceModule module) async {
+    final merged = _modules.where((item) => item.id != module.id).toList()
+      ..add(module)
+      ..sort((a, b) => a.id.compareTo(b.id));
+    if (mounted) {
+      setState(() {
+        _modules = merged;
+        _error = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已安装 ${module.name}，重启应用后生效')),
+      );
+    }
+    await _syncSourceSites(merged);
+  }
+
   /// 安装或卸载后同步到 Dart 侧可见站源列表。
-  Future<void> _syncSourceSites() async {
+  Future<void> _syncSourceSites([List<SourceModule>? loaded]) async {
     try {
-      final modules = await widget.repository.modules();
+      final modules = loaded ?? await widget.repository.modules();
       SourceSite.registerModules(
         modules
             .where((module) => module.installed)
@@ -195,6 +297,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
               ),
             ),
       );
+      widget.store.notifySourcesChanged();
     } catch (_) {}
   }
 
@@ -242,14 +345,23 @@ class _ModulesScreenState extends State<ModulesScreen> {
     if (confirmed != true) return;
     try {
       await widget.repository.removeModule(module.id);
-      await _syncSourceSites();
-      await _load();
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('卸载失败：$error')));
     }
+    await _refreshAndSync();
+  }
+
+  /// 重读模块列表并把结果同步到 Dart 侧可见站源。
+  ///
+  /// 列表只读一次：以前安装后先 sync 再 load，各读一遍 modules，
+  /// 慢的时候用户要等两个超时。现在先取列表，再把同一份结果用于同步。
+  Future<void> _refreshAndSync() async {
+    final modules = await _load(force: true);
+    if (modules == null) return;
+    await _syncSourceSites(modules);
   }
 
   @override
@@ -280,7 +392,21 @@ class _ModulesScreenState extends State<ModulesScreen> {
 
   Widget _body(ThemeData theme) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            const Text('正在读取模块列表…'),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => _load(force: true),
+              child: const Text('再试一次'),
+            ),
+          ],
+        ),
+      );
     }
     if (_error != null) {
       return ListView(

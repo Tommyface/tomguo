@@ -1,0 +1,7 @@
+{
+  "name": "成人源",
+  "description": "默认隐藏，需在设置中开启后再导入。",
+  "api": 2,
+  "schema": 2,
+  "plugins": []
+}

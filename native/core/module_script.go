@@ -4,21 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja_nodejs/eventloop"
 )
 
-// moduleInvoker 把 exports[name] 包成同步调用，进出都是 JSON 字符串。
+// moduleInvoker 把 exports[name] 包成统一调用，进出都是 JSON 字符串。
+//
+// api 1 模块导出同步函数，api 2 模块导出 async 函数（返回 Promise）。
+// 调用方只传一个回调：同步结果立即回调，Promise 结果在 resolve/reject 时回调。
+// Go 侧在 eventloop 上运行这段代码，因此 JS 的 await / Promise.all 可以真正并发。
 var moduleInvoker = goja.MustCompile("module-invoker", `(function(exports) {
-	return function(name, encoded) {
+	return function(name, encoded, callback) {
 		var target = exports[name];
 		if (typeof target !== "function") throw new Error("模块未导出函数 " + name);
-		var result = target.apply(exports, JSON.parse(encoded));
-		if (result instanceof Promise) throw new Error("模块函数 " + name + " 不能是异步函数");
-		return JSON.stringify(result === undefined ? null : result);
+		var result;
+		try {
+			result = target.apply(exports, JSON.parse(encoded));
+		} catch (error) {
+			callback(null, String(error && error.message ? error.message : error));
+			return;
+		}
+		if (result && typeof result.then === "function") {
+			result.then(function(value) {
+				callback(JSON.stringify(value === undefined ? null : value), null);
+			}, function(error) {
+				callback(null, String(error && error.message ? error.message : error));
+			});
+			return;
+		}
+		callback(JSON.stringify(result === undefined ? null : result), null);
 	};
 })`, true)
 
@@ -26,7 +45,12 @@ type jsInstance struct {
 	vm     *goja.Runtime
 	invoke goja.Callable
 	ctx    context.Context
+	loop   *eventloop.EventLoop
+	dead   uint32
 }
+
+func (i *jsInstance) retire()      { atomic.StoreUint32(&i.dead, 1) }
+func (i *jsInstance) isDead() bool { return atomic.LoadUint32(&i.dead) != 0 }
 
 // moduleHost 是模块可用的宿主能力：请求与限速。
 type moduleHost interface {
@@ -51,6 +75,13 @@ func newJSProvider(module *jsModule) *jsProvider {
 	}
 }
 
+// call 通过 eventloop 驱动模块导出。
+//
+// 同步模块（api 1）与异步模块（api 2）共用 moduleInvoker 的 callback 协议：
+// 两者都会在回调里返回 (jsonText, errorText)，因此调用方不关心模块是哪种协议。
+// eventloop 让 JS 的 await / Promise.all 真正可并发，超时则通过 Interrupt 打断。
+var errModuleLoopDead = errors.New("模块运行环境已停止")
+
 func (p *jsProvider) call(ctx context.Context, function string, result any, arguments ...any) error {
 	callCtx, cancel := context.WithTimeout(ctx, moduleCallTimeout)
 	defer cancel()
@@ -58,26 +89,89 @@ func (p *jsProvider) call(ctx context.Context, function string, result any, argu
 	if err != nil {
 		return err
 	}
-	instance, err := p.acquire(callCtx)
-	if err != nil {
+	for attempt := 0; attempt < moduleCallRetries; attempt++ {
+		instance, err := p.acquire(callCtx)
+		if err != nil {
+			return err
+		}
+		err = p.callOnInstance(callCtx, instance, function, result, encoded)
+		if errors.Is(err, errModuleLoopDead) {
+			instance.retire()
+			continue
+		}
 		return err
 	}
-	defer func() { p.idle <- instance }()
+	return errModuleLoopDead
+}
+
+func (p *jsProvider) callOnInstance(callCtx context.Context, instance *jsInstance, function string, result any, encoded []byte) error {
+	// 只有 loop 仍存活时才把实例放回空闲池；超时后 loop 已 Terminate，
+	// 放回池里会让下一次调用拿到死实例。
+	reusable := false
+	defer func() {
+		if reusable && !instance.isDead() {
+			instance.ctx = context.Background()
+			p.idle <- instance
+		} else {
+			<-p.slots
+		}
+	}()
 	instance.ctx = callCtx
-	interrupted := make(chan struct{})
-	stop := context.AfterFunc(callCtx, func() {
-		instance.vm.Interrupt(callCtx.Err())
-		close(interrupted)
+
+	type callbackResult struct {
+		jsonText string
+		errText  string
+	}
+	done := make(chan callbackResult, 1)
+	started := make(chan struct{})
+	queued := instance.loop.RunOnLoop(func(vm *goja.Runtime) {
+		close(started)
+		_, invokeErr := instance.invoke(goja.Undefined(),
+			vm.ToValue(function), vm.ToValue(string(encoded)),
+			vm.ToValue(func(jsonValue, errorValue goja.Value) {
+				text := ""
+				if jsonValue != nil && !goja.IsUndefined(jsonValue) && !goja.IsNull(jsonValue) {
+					text = jsonValue.String()
+				}
+				message := ""
+				if errorValue != nil && !goja.IsUndefined(errorValue) && !goja.IsNull(errorValue) {
+					message = errorValue.String()
+				}
+				select {
+				case done <- callbackResult{jsonText: text, errText: message}:
+				default:
+				}
+			}))
+		if invokeErr != nil {
+			select {
+			case done <- callbackResult{errText: invokeErr.Error()}:
+			default:
+			}
+		}
 	})
-	value, err := instance.invoke(goja.Undefined(), instance.vm.ToValue(function), instance.vm.ToValue(string(encoded)))
-	if !stop() {
-		<-interrupted
-		instance.vm.ClearInterrupt()
+	if !queued {
+		return errModuleLoopDead
 	}
-	if err != nil {
-		return moduleError(callCtx, err)
+
+	select {
+	case <-callCtx.Done():
+		instance.retire()
+		instance.loop.Terminate()
+		return callCtx.Err()
+	case <-started:
 	}
-	return json.Unmarshal([]byte(value.String()), result)
+	select {
+	case <-callCtx.Done():
+		instance.retire()
+		instance.loop.Terminate()
+		return callCtx.Err()
+	case got := <-done:
+		reusable = true
+		if got.errText != "" {
+			return errors.New(got.errText)
+		}
+		return json.Unmarshal([]byte(got.jsonText), result)
+	}
 }
 
 func moduleError(ctx context.Context, err error) error {
@@ -101,51 +195,83 @@ func moduleError(ctx context.Context, err error) error {
 }
 
 func (p *jsProvider) acquire(ctx context.Context) (*jsInstance, error) {
-	select {
-	case instance := <-p.idle:
-		return instance, nil
-	default:
-	}
-	select {
-	case instance := <-p.idle:
-		return instance, nil
-	case p.slots <- struct{}{}:
-		instance, err := p.newInstance()
-		if err != nil {
-			<-p.slots
+	for {
+		var idle *jsInstance
+		select {
+		case instance := <-p.idle:
+			idle = instance
+		default:
 		}
-		return instance, err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		if idle != nil {
+			if !idle.isDead() {
+				return idle, nil
+			}
+			<-p.slots
+			continue
+		}
+		select {
+		case instance := <-p.idle:
+			if !instance.isDead() {
+				return instance, nil
+			}
+			<-p.slots
+			continue
+		case p.slots <- struct{}{}:
+			instance, err := p.newInstance()
+			if err != nil {
+				<-p.slots
+			}
+			return instance, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
 func (p *jsProvider) newInstance() (*jsInstance, error) {
-	vm := goja.New()
-	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
-	instance := &jsInstance{vm: vm, ctx: context.Background()}
-	module, exports := vm.NewObject(), vm.NewObject()
-	if err := module.Set("exports", exports); err != nil {
+	loop := eventloop.NewEventLoop()
+	instance := &jsInstance{ctx: context.Background(), loop: loop}
+	ready := make(chan error, 1)
+	go func() {
+		loop.Run(func(vm *goja.Runtime) {
+			instance.vm = vm
+			vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
+			installModuleGlobals(vm, p, instance)
+			module, exports := vm.NewObject(), vm.NewObject()
+			if err := module.Set("exports", exports); err != nil {
+				ready <- err
+				return
+			}
+			wrapper, err := vm.RunProgram(p.module.program)
+			if err != nil {
+				ready <- moduleError(instance.ctx, err)
+				return
+			}
+			load, _ := goja.AssertFunction(wrapper)
+			if _, err := load(goja.Undefined(), module, exports, p.hostObject(instance)); err != nil {
+				ready <- moduleError(instance.ctx, err)
+				return
+			}
+			invoker, err := vm.RunProgram(moduleInvoker)
+			if err != nil {
+				ready <- err
+				return
+			}
+			bind, _ := goja.AssertFunction(invoker)
+			bound, err := bind(goja.Undefined(), module.Get("exports"))
+			if err != nil {
+				ready <- moduleError(instance.ctx, err)
+				return
+			}
+			instance.invoke, _ = goja.AssertFunction(bound)
+			ready <- nil
+		})
+		loop.Start()
+	}()
+	if err := <-ready; err != nil {
+		loop.StopNoWait()
 		return nil, err
 	}
-	wrapper, err := vm.RunProgram(p.module.program)
-	if err != nil {
-		return nil, moduleError(instance.ctx, err)
-	}
-	load, _ := goja.AssertFunction(wrapper)
-	if _, err := load(goja.Undefined(), module, exports, p.hostObject(instance)); err != nil {
-		return nil, moduleError(instance.ctx, err)
-	}
-	invoker, err := vm.RunProgram(moduleInvoker)
-	if err != nil {
-		return nil, err
-	}
-	bind, _ := goja.AssertFunction(invoker)
-	bound, err := bind(goja.Undefined(), module.Get("exports"))
-	if err != nil {
-		return nil, moduleError(instance.ctx, err)
-	}
-	instance.invoke, _ = goja.AssertFunction(bound)
 	return instance, nil
 }
 

@@ -1,0 +1,32 @@
+{
+  "providers": [
+    "provider_common.go",
+    "provider_detail_metadata.go",
+    "provider_discovery.go",
+    "provider_dsd_catalog.go",
+    "provider_dsd_playback.go",
+    "provider_huangdou.go",
+    "provider_huangdou_detail.go",
+    "provider_huangdou_vip.go",
+    "provider_legacy.go",
+    "provider_legacy_app.go",
+    "provider_legacy_cover.go",
+    "provider_legacy_session.go",
+    "provider_maccms.go",
+    "provider_maccms_html.go",
+    "provider_media.go",
+    "provider_mirrors.go",
+    "provider_rankings.go",
+    "provider_rankings_hongguo.go",
+    "provider_rankings_loader.go",
+    "provider_rankings_maccms.go",
+    "provider_rankings_parse.go",
+    "provider_retired_ids.go",
+    "provider_sort_details.go",
+    "provider_sort_metadata.go",
+    "provider_web.go",
+    "provider_yeguo.go",
+    "provider_yeguo_client.go"
+  ],
+  "builtinSpecs": 0
+}

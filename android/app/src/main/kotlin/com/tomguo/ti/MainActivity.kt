@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
+    private var localMedia: LocalMediaChannel? = null
     private var televisionMode = false
 
     @Suppress("DEPRECATION")
@@ -227,6 +228,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        localMedia = LocalMediaChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        localMedia?.attach()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        localMedia?.onPermissionResult(requestCode, permissions, grantResults)
     }
 
     private fun pictureInPictureSupported(): Boolean {
@@ -281,6 +293,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         deviceChannel?.setMethodCallHandler(null)
         deviceChannel = null
+        localMedia?.detach()
+        localMedia = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

@@ -95,17 +95,48 @@ func TestSourceIsAdultChengGuo(t *testing.T) {
 }
 
 func TestNativeRankingBoardSupported(t *testing.T) {
-	seen := map[string]bool{}
+	// S7 之后榜单只来自已装模块：内置榜单源没有 Go 实现时一律不下发，
+	// 否则界面会出现点了必然报错的空榜单。
 	for _, board := range rankingBoards {
-		if !nativeRankingBoardSupported(board) {
-			continue
+		if nativeRankingBoardSupported(board) && !moduleTakesOver(board.Source) {
+			t.Fatalf("board %s 在源 %s 没有模块接管时被判为可用", board.ID, board.Source)
 		}
-		if isRetiredSource(board.Source) {
-			t.Errorf("board %s uses retired source %s", board.ID, board.Source)
+		if isRetiredSource(board.Source) && nativeRankingBoardSupported(board) {
+			t.Fatalf("board %s 指向已退役源 %s", board.ID, board.Source)
 		}
-		seen[board.Source] = true
 	}
-	if !seen[sourceHongguo] || !seen[sourceHuangdou] || !seen[sourceHuangju] || !seen[sourceDuanju51] {
-		t.Fatalf("supported ranking sources incomplete: %v", seen)
+}
+
+func TestModuleRankingBoardSourceParsesDynamicID(t *testing.T) {
+	saved := moduleRegistry.modules
+	defer func() { moduleRegistry.modules = saved }()
+	moduleRegistry.modules = map[string]*jsModule{
+		"51duanju": {manifest: moduleManifest{ID: "51duanju", Name: "51短剧"}},
+	}
+	source, ok := moduleRankingBoardSource("51duanju-rank")
+	if !ok || source != "51duanju" {
+		t.Fatalf("动态榜单板 ID 解析失败：%q %v", source, ok)
+	}
+	if _, ok := moduleRankingBoardSource("unknown-rank"); ok {
+		t.Fatal("未知前缀不应解析出站源")
+	}
+}
+
+func TestAggregateByTitleDedupesWithinSource(t *testing.T) {
+	perSource := map[string][]nativeDrama{
+		"chengguo": {
+			{ID: "cg:1", Source: "chengguo", Title: "同一部剧"},
+			{ID: "cg:2", Source: "chengguo", Title: "同一部剧 第2季"},
+		},
+		"51duanju": {
+			{ID: "51:1", Source: "51duanju", Title: "同一部剧"},
+		},
+	}
+	items := aggregateByTitleTagged(perSource, false, true)
+	if len(items) != 1 {
+		t.Fatalf("应合并为一条：%+v", items)
+	}
+	if items[0].SourceCount != 2 {
+		t.Fatalf("同源重复不应被算作多来源，实际 %d：%+v", items[0].SourceCount, items[0].Sources)
 	}
 }

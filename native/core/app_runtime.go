@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,12 +60,8 @@ type Downloader struct {
 	proxyRouter           *proxyRouter
 	hongguoOnce           sync.Once
 	hongguo               *hongguoAppClient
-	huangjuOnce           sync.Once
-	huangju               *huangjuAPIClient
 	yeguoOnce             sync.Once
 	yeguo                 *yeguoAPIClient
-	soraniOnce            sync.Once
-	sorani                *soraniAPIClient
 	dsdCatalog            dsdCatalogState
 	diagnostics           *diagnosticLog
 	apiMu                 sync.Mutex
@@ -134,8 +130,18 @@ type nativeInput struct {
 	AggregateKey     string                  `json:"aggregateKey"`
 	GroupID          string                  `json:"groupId"`
 	Refine           bool                    `json:"refine"`
-	SourcesTagged    bool                    `json:"sourcesTagged"`
-	CachedOnly       bool                    `json:"cachedOnly"`
+	// Mode 决定聚合的取数策略：
+	//   instant  只读内存/磁盘缓存，绝不联网（首屏用）
+	//   refresh  缓存优先，缺失或过期时才联网
+	//   force    强制联网（用户明确要求）
+	// 空值等价于 refresh，保持旧调用的行为。
+	Mode string `json:"mode"`
+	// Stage 是门面动作内部的子阶段，用于把多个旧 action 收进一个入口：
+	//   stream: resolve | fallback
+	//   aggregate: page | sources
+	Stage         string `json:"stage"`
+	SourcesTagged bool   `json:"sourcesTagged"`
+	CachedOnly    bool   `json:"cachedOnly"`
 }
 
 type nativeCatalogResult struct {
@@ -323,6 +329,7 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 20 * time.Second
 	transport.Proxy = router.proxy
+	transport.DialContext = pinnedDialContext
 	cdn := newCDNTransport(transport, newDNSResolver(transport))
 	d.client = &http.Client{Transport: newHuangguoBrowserTransport(cdn, d), Timeout: 45 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
@@ -334,6 +341,7 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 			}
 			return nil
 		}}
+	setActiveDownloader(d)
 	if _, err := LoadModules(directory); err != nil {
 		d.recordDiagnostic(diagnosticEvent{Level: "warn", Event: "modules", Message: err.Error()})
 	}
@@ -349,8 +357,21 @@ func newNativeEngine(directory string) (*nativeEngine, error) {
 
 func NativeRequest(raw string) (result string) {
 	defer func() {
-		if recover() != nil {
-			result = `{"ok":false,"error":"本地核心处理失败，请重试"}`
+		if r := recover(); r != nil {
+			stack := string(debug.Stack())
+			if len(stack) > 900 {
+				stack = stack[:900]
+			}
+			if d := currentDownloader(); d != nil {
+				d.recordDiagnostic(diagnosticEvent{
+					Level: "error", Event: "panic",
+					Message: fmt.Sprint(r) + "\n" + stack,
+				})
+			}
+			result = fmt.Sprintf(
+				`{"ok":false,"error":"本地核心处理失败，请重试","detail":%s}`,
+				strconv.Quote(fmt.Sprint(r)+"\n"+stack),
+			)
 		}
 	}()
 	var input nativeInput
@@ -403,19 +424,30 @@ func nativeDispatch(input nativeInput) (any, error) {
 	if err := nativeAuthorizeInput(input); err != nil {
 		return nil, err
 	}
-	nativeState.Lock()
 	if input.Action == "initialize" {
-		if nativeState.engine == nil {
+		var initErr error
+		// 初始化期间持有全局锁：newNativeEngine 内部任何 panic 都会让
+		// 这把锁永久不释放，整个应用从此卡死在第一次请求上。用 defer
+		// 兜住，panic 继续向上抛给 NativeRequest 的 recover 处理。
+		nativeState.Lock()
+		func() {
+			defer nativeState.Unlock()
+			if nativeState.engine != nil {
+				return
+			}
 			engine, err := newNativeEngine(input.Directory)
 			if err != nil {
-				nativeState.Unlock()
-				return nil, err
+				initErr = err
+				return
 			}
 			nativeState.engine = engine
+		}()
+		if initErr != nil {
+			return nil, initErr
 		}
-		nativeState.Unlock()
 		return map[string]any{"version": "0.2.17", "standalone": true, "allSources": true}, nil
 	}
+	nativeState.Lock()
 	engine := nativeState.engine
 	nativeState.Unlock()
 	if engine == nil {
@@ -485,6 +517,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 			}
 			boards = append(boards, board)
 		}
+		boards = engine.cachedModuleRankingBoards(boards)
 		return map[string]any{"items": boards}, nil
 	case "rankings":
 		return engine.nativeRanking(ctx, input)
@@ -540,6 +573,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.prepareCover(ctx, input.Drama)
 	case "modules":
 		return map[string]any{"items": engine.listModules()}, nil
+	case "shadow":
+		if input.Command == "list" || input.Source == "" {
+			return map[string]any{"modes": shadowModes()}, nil
+		}
+		setShadowMode(input.Source, input.Command)
+		return map[string]any{"source": input.Source, "mode": input.Command, "modes": shadowModes()}, nil
 	case "probeSources":
 		items := engine.probeSources(ctx, input.Sources, input.Force)
 		return map[string]any{"items": items}, nil
@@ -580,6 +619,33 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]any{"ok": true}, nil
 	case "syncCatalogSnapshot":
 		return engine.nativeSyncCatalogSnapshot(ctx, input.Sources)
+	// ---- 门面动作（S6）----
+	// 这四个是 Flutter 唯一应该调用的入口：catalog / detail / stream / aggregate。
+	// 其余 action 保留但视为内部实现，后续逐步迁走（见 ipc_surface.go 的登记表）。
+	case "stream":
+		switch strings.ToLower(strings.TrimSpace(input.Stage)) {
+		case "fallback":
+			playback, finish, err := engine.nativeBeginPlayback(ctx, input.Sequence)
+			if err != nil {
+				return nil, err
+			}
+			defer finish()
+			return engine.nativeNextPlayback(playback, input.Session)
+		default:
+			playback, finish, err := engine.nativeBeginPlayback(ctx, input.Sequence)
+			if err != nil {
+				return nil, err
+			}
+			defer finish()
+			return engine.nativeResolve(playback, input)
+		}
+	case "aggregate":
+		switch strings.ToLower(strings.TrimSpace(input.Stage)) {
+		case "sources":
+			return engine.nativeAggregateSources(ctx, input)
+		default:
+			return engine.nativeAggregateCatalog(ctx, input)
+		}
 	case "detail":
 		return engine.nativeDetail(ctx, input.Drama)
 	case "metadata":
@@ -611,14 +677,21 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return nativeCatalogResult{}, errors.New("请选择有效站源")
 	}
 	// 已安装的模块接管同名站源，内置实现作为兜底。
-	if moduleSource(source) != nil {
-		items, more, err := engine.downloader.moduleCatalog(ctx, source, max(1, input.Page), strings.TrimSpace(input.Category), strings.TrimSpace(input.Query))
+	if moduleTakesOver(source) {
+		category := strings.TrimSpace(input.Category)
+		query := strings.TrimSpace(input.Query)
+		items, more, err := engine.downloader.moduleCatalog(ctx, source, max(1, input.Page), category, query)
 		if err != nil {
 			return nativeCatalogResult{}, err
 		}
 		result := nativeCatalogResult{Items: []nativeDrama{}, Page: max(1, input.Page), HasMore: more}
 		for _, drama := range items {
 			result.Items = append(result.Items, nativeNormalize(drama))
+		}
+		// 搜索结果不进剧库；目录结果按源落本地分片，冷启动可直接恢复，
+		// 更新任务在此基础上只做增量，不必每次从头翻页。
+		if query == "" {
+			engine.saveCatalogCache(nativeCatalogKey(source, category), &result)
 		}
 		return result, nil
 	}
@@ -666,7 +739,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []nativeDrama{}, Page: page}
-	if query != "" && moduleSource(source) != nil {
+	if query != "" && moduleTakesOver(source) {
 		items, more, err := d.moduleCatalog(ctx, source, page, category, query)
 		if err != nil {
 			return result, err
@@ -677,93 +750,27 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		result.HasMore = more
 		return result, nil
 	}
-	if query != "" && source == sourceHongguo {
-		entry, err := d.searchHongguoDramas(ctx, query)
-		if err != nil {
-			return result, err
+	if query != "" {
+		// 搜索统一走 builtinCatalogTable：每个源在表里自己决定怎么搜。
+		// 表里没有的源落到下面的本地搜索兜底。
+		if outcome, handled, dispatchErr := runBuiltinCatalog(engine, d, ctx, source, page, category, query); handled {
+			if dispatchErr != nil {
+				return result, dispatchErr
+			}
+			if outcome.Page > 0 {
+				result.Page = outcome.Page
+			}
+			if outcome.Warning != "" {
+				result.Warning = outcome.Warning
+			}
+			result.HasMore = outcome.HasMore
+			for _, drama := range outcome.Items {
+				result.Items = append(result.Items, nativeNormalize(drama))
+			}
+			return result, nil
 		}
-		for _, drama := range entry.Dramas {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.Warning, result.Page = entry.Warning, 1
-		if entry.Limited && result.Warning == "" {
-			result.Warning = "已显示当前可获取的匹配结果，使用更完整的剧名可继续查找"
-		}
-		return result, nil
 	}
-	if query != "" && source == sourceChengguo {
-		items, more, err := d.fetchChengguoCatalogPage(ctx, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
-	if query != "" && source == sourceHuangju {
-		items, more, err := d.fetchHuangjuCatalogPage(ctx, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
-	if query != "" && source == sourceSorani {
-		items, more, err := d.fetchSoraniCatalogPage(ctx, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
-	if query != "" && source == sourceGuipian {
-		items, more, err := d.fetchGuipianCatalogPage(ctx, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
-	if query != "" && source == sourceHanxiaoquan {
-		items, more, err := d.fetchHanxiaoquanCatalogPage(ctx, page, "", query)
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
-	if query != "" && (source == sourceYeguo || source == sourceDSD) {
-		var items []Drama
-		var more bool
-		var err error
-		if source == sourceYeguo {
-			items, more, err = d.fetchYeguoCatalogPage(ctx, page, "", query)
-		} else {
-			items, more, err = d.fetchDSDCatalogPage(ctx, page, "", query)
-		}
-		if err != nil {
-			return result, err
-		}
-		for _, drama := range items {
-			result.Items = append(result.Items, nativeNormalize(drama))
-		}
-		result.HasMore = more
-		return result, nil
-	}
+
 	if query != "" {
 		engine.mu.Lock()
 		items := append([]nativeDrama{}, engine.catalogs[source]...)
@@ -791,124 +798,53 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	var items []Drama
 	var err error
-	switch source {
-	case sourceHongguo:
-		engine.mu.Lock()
-		known := make(map[string]bool, len(engine.catalogs[cacheKey]))
-		for _, drama := range engine.catalogs[cacheKey] {
-			known[drama.ID] = true
-		}
-		engine.mu.Unlock()
-		ctx = context.WithValue(ctx, libraryKnownKey{}, known)
-		if page > 1 {
-			ctx = context.WithValue(ctx, libraryMoreKey{}, true)
-		}
-		items, err = d.fetchHongguoAppCatalogCategory(ctx, category)
-		state := d.hongguoCatalogSnapshot()
-		result.hongguo = state
-		result.HasMore = hongguoCatalogHasMore(state)
-		if category != "" && state != nil {
-			result.HasMore = !state.Feeds["category:"+category].Exhausted
-		}
-		if len(items) == 0 && err != nil && ctx.Err() == nil && (category == "" || category == "short_play") {
-			var totalPages int
-			items, totalPages, err = d.fetchHongguoCategoryPage(ctx, "real-drama?page="+strconv.Itoa(page), "真人剧")
-			result.HasMore = page < totalPages
-		}
-	case sourceHuangdou:
-		client := newHuangdouAPIClient(d)
-		var decoded any
-		err = client.call(ctx, "/drama/list", map[string]any{"page": strconv.Itoa(page), "page_size": "30"}, &decoded)
-		if err == nil {
-			rows := huangdouList(decoded)
-			for _, row := range rows {
-				if drama := huangdouDramaFromMap(row); drama.ID != "" {
-					items = append(items, drama)
+	{
+		// 内置源的分发已从这里的 26 个 case 收敛到 builtin_catalog_dispatch.go
+		// 的一张表。此处只做「查表 → 调用 → 合并结果」，不再出现任何站点分支。
+		outcome, handled, dispatchErr := runBuiltinCatalog(engine, d, ctx, source, page, category, query)
+		if handled {
+			items = outcome.Items
+			err = dispatchErr
+			result.HasMore = outcome.HasMore
+			if outcome.Warning != "" {
+				result.Warning = outcome.Warning
+			}
+			if outcome.Page > 0 {
+				result.Page = outcome.Page
+			}
+			if outcome.LocalSearch {
+				result.LocalSearch = true
+			}
+			if outcome.Hongguo != nil {
+				result.hongguo = outcome.Hongguo
+			}
+		} else {
+			// 表外源：运行时加载的 JS 模块优先，其次运行时注入的自定义源。
+			if moduleTakesOver(source) {
+				items, result.HasMore, err = d.moduleCatalog(ctx, source, page, category, strings.TrimSpace(input.Query))
+			} else if isCustomSource(source) && d.customSources != nil {
+				cfg, ok := d.customSources.get(source)
+				if !ok {
+					return result, errors.New("自定义站源配置已失效，请重新添加")
 				}
-			}
-			result.HasMore = len(rows) >= 30
-		}
-	case sourceHuangguoAI:
-		items, result.HasMore, err = d.fetchHuangguoAICatalogPage(ctx, page, category)
-	case sourceHuangju:
-		items, result.HasMore, err = d.fetchHuangjuCatalogPage(ctx, page, category, "")
-	case sourceYeguo:
-		items, result.HasMore, err = d.fetchYeguoCatalogPage(ctx, page, category, "")
-	case sourceDSD:
-		items, result.HasMore, err = d.fetchDSDCatalogPage(ctx, page, category, "")
-	case sourceSorani:
-		items, result.HasMore, err = d.fetchSoraniCatalogPage(ctx, page, category, "")
-	case sourceGuipian:
-		items, result.HasMore, err = d.fetchGuipianCatalogPage(ctx, page, category, "")
-	case sourceHanxiaoquan:
-		items, result.HasMore, err = d.fetchHanxiaoquanCatalogPage(ctx, page, category, "")
-	// 参考 zhenguojianTV v0.8.31 新增站源。
-	case sourceDuanju51:
-		items, result.HasMore, err = d.fetchDuanju51CatalogPage(ctx, page, category, "")
-	case sourceEZDMW:
-		items, result.HasMore, err = d.fetchEZDMWCatalogPage(ctx, page, category, "")
-	case sourceHema:
-		items, result.HasMore, err = d.fetchHemaCatalogPage(ctx, page, category, "")
-	case sourceHuangguoMain:
-		if page > 1 {
-			break
-		}
-		items, err = d.fetchHuangguoWebCatalog(ctx)
-	case sourceHuangguoSelected, sourceHuangguoWelfare:
-		if page > 1 {
-			break
-		}
-		items, err = d.fetchHuangguoPortalCatalog(ctx, source)
-	case sourceHuakui:
-		if page > 1 {
-			break
-		}
-		items, err = d.fetchHuakuiCatalog(ctx, category)
-	case sourceChengguo:
-		items, result.HasMore, err = d.fetchChengguoCatalogPage(ctx, page, category, "")
-	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceMxdm, sourceJcydm:
-		items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
-	case sourceHuangguoVideo:
-		address := fmt.Sprintf("%s/videos?page=%d", d.providerBaseURL(source), page)
-		if category != "" {
-			address += "&category=" + url.QueryEscape(category)
-		}
-		var body string
-		body, err = d.fetchProviderText(ctx, address, d.providerBaseURL(source)+"/")
-		if err == nil {
-			items = parseHuangguoVideoCards(body, address)
-		}
-		result.HasMore = len(items) >= 20
-	case sourceCloudFront:
-		items, result.HasMore, err = d.fetchLegacyCatalogCategoryPage(ctx, page, category)
-	default:
-		// 运行时加载的 JS 站源模块优先。
-		if moduleSource(source) != nil {
-			items, result.HasMore, err = d.moduleCatalog(ctx, source, page, category, strings.TrimSpace(input.Query))
-			break
-		}
-		// 运行时注入的自定义源：苹果CMS 走通用采集，AES 走参数化引擎。
-		if isCustomSource(source) && d.customSources != nil {
-			cfg, ok := d.customSources.get(source)
-			if !ok {
-				return result, errors.New("自定义站源配置已失效，请重新添加")
-			}
-			switch cfg.Type {
-			case "maccms":
-				items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
-			case "aes":
-				items, result.HasMore, err = d.fetchCustomAESCatalogPage(ctx, cfg, page, category, "")
-			default:
-				return result, errors.New("自定义站源类型不支持")
+				switch cfg.Type {
+				case "maccms":
+					items, result.HasMore, err = d.fetchMaccmsCatalogPage(ctx, source, page, "")
+				case "aes":
+					items, result.HasMore, err = d.fetchCustomAESCatalogPage(ctx, cfg, page, category, "")
+				default:
+					return result, errors.New("自定义站源类型不支持")
+				}
 			}
 		}
 	}
+
 	if err != nil && len(items) == 0 {
 		return result, err
 	}
 	if len(items) == 0 && page == 1 && !isCustomSource(source) &&
-		source != sourceHuangju && source != sourceYeguo && source != sourceDSD && source != sourceSorani && source != sourceGuipian && source != sourceHanxiaoquan &&
-		source != sourceDuanju51 && source != sourceEZDMW && source != sourceHema && source != sourceChengguo && source != sourceHuakui && source != sourceHuangguoMain && source != sourceHuangguoSelected && source != sourceHuangguoWelfare && source != sourceHuaguo && source != sourceWangguo && source != sourceFaguo && source != sourceWuguo && source != sourceMxdm && source != sourceJcydm {
+		source != sourceYeguo && source != sourceDSD &&
+		source != sourceHuangguoMain && source != sourceHuangguoSelected && source != sourceHuangguoWelfare {
 		return result, errors.New("站源暂未返回剧集，请稍后刷新")
 	}
 	if err != nil {
@@ -932,7 +868,7 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if !valid {
 		return nil, errors.New("剧集信息无效，请刷新剧库")
 	}
-	if moduleSource(source) != nil {
+	if moduleTakesOver(source) {
 		drama, chapters, err := engine.downloader.moduleDetail(ctx, source, sourceID)
 		if err != nil {
 			return nil, err
@@ -948,48 +884,24 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	var raw Drama
 	var chapters []Chapter
 	var err error
-	switch source {
-	case sourceHuangguoAI:
-		raw, chapters, err = engine.downloader.fetchHuangguoAIDetail(ctx, sourceID)
-	case sourceHuangguoVideo:
-		raw, chapters, err = engine.downloader.fetchHuangguoVideoDetail(ctx, sourceID)
-	case sourceCloudFront:
-		raw, chapters, err = engine.downloader.fetchLegacyDetail(ctx, sourceID)
-	case sourceHuangju:
-		raw, chapters, err = engine.downloader.fetchHuangjuDetail(ctx, sourceID)
-	case sourceYeguo:
-		raw, chapters, err = engine.downloader.fetchYeguoDetail(ctx, sourceID)
-	case sourceDSD:
-		raw, chapters, err = engine.downloader.fetchDSDDetail(ctx, sourceID)
-	case sourceSorani:
-		raw, chapters, err = engine.downloader.fetchSoraniDetail(ctx, sourceID)
-	case sourceGuipian:
-		raw, chapters, err = engine.downloader.fetchGuipianDetail(ctx, sourceID)
-	case sourceHanxiaoquan:
-		raw, chapters, err = engine.downloader.fetchHanxiaoquanDetail(ctx, sourceID)
-	// 参考 zhenguojianTV v0.8.31 新增站源。
-	case sourceDuanju51:
-		raw, chapters, err = engine.downloader.fetchDuanju51Detail(ctx, sourceID)
-	case sourceEZDMW:
-		raw, chapters, err = engine.downloader.fetchEZDMWDetail(ctx, sourceID)
-	case sourceHema:
-		raw, chapters, err = engine.downloader.fetchHemaDetail(ctx, sourceID)
-	case sourceHuangguoMain:
-		raw, chapters, err = engine.downloader.fetchHuangguoWebDetail(ctx, sourceID)
-	case sourceHuangguoSelected, sourceHuangguoWelfare:
-		raw, chapters, err = engine.downloader.fetchHuangguoPortalDetail(ctx, source, sourceID)
-	case sourceHuakui:
-		raw, chapters, err = engine.downloader.fetchHuakuiDetail(ctx, sourceID)
-	case sourceChengguo:
-		raw, chapters, err = engine.downloader.fetchChengguoDetail(ctx, sourceID)
-	case sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceMxdm, sourceJcydm:
-		raw, chapters, err = engine.downloader.fetchMaccmsDetail(ctx, source, sourceID)
-	default:
-		if moduleSource(source) != nil {
-			raw, chapters, err = engine.downloader.moduleDetail(ctx, source, sourceID)
-			break
+	var enrichDrama func(d *Downloader, ctx context.Context, drama *nativeDrama)
+	var episodesFromRaw bool
+	if outcome, handled, dispatchErr := runBuiltinDetail(engine, engine.downloader, ctx, source, sourceID); handled {
+		title, raw, chapters = outcome.Title, outcome.Raw, outcome.Chapters
+		if outcome.Enrich != nil {
+			enrichDrama = outcome.Enrich
 		}
-		if isCustomSource(source) && engine.downloader.customSources != nil {
+		if outcome.EpisodesFromRaw {
+			episodesFromRaw = true
+		}
+		if dispatchErr != nil {
+			return nil, dispatchErr
+		}
+	} else {
+		// 表外源：运行时模块优先，其次运行时注入的自定义源，最后回落到旧版黄果取集。
+		if moduleTakesOver(source) {
+			raw, chapters, err = engine.downloader.moduleDetail(ctx, source, sourceID)
+		} else if isCustomSource(source) && engine.downloader.customSources != nil {
 			cfg, ok := engine.downloader.customSources.get(source)
 			if !ok {
 				return nil, errors.New("自定义站源配置已失效，请重新添加")
@@ -1018,20 +930,11 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama nativeDrama)
 	if raw.ID == drama.ID {
 		drama = mergeNativeDrama(drama, nativeNormalize(raw))
 	}
-	if source == sourceHongguo {
-		raw := engine.downloader.hongguoCachedDrama(Drama{ID: drama.ID, Title: drama.Title, Source: source})
-		drama = mergeNativeDrama(drama, nativeNormalize(raw))
-	}
-	if source == sourceHuangdou {
-		if row, err := engine.downloader.huangdouDetail(ctx, sourceID); err == nil {
-			fresh := nativeNormalize(huangdouDramaFromMap(row))
-			if fresh.ID == drama.ID {
-				drama = mergeNativeDrama(drama, fresh)
-			}
-		}
+	if enrichDrama != nil {
+		enrichDrama(engine.downloader, ctx, &drama)
 	}
 	drama.Source, drama.SourceID, drama.Episodes = source, sourceID, len(chapters)
-	if source == sourceHuangju || source == sourceYeguo || source == sourceChengguo {
+	if episodesFromRaw {
 		drama.Episodes = max(drama.Episodes, nativeNormalize(raw).Episodes)
 	}
 	warning := ""

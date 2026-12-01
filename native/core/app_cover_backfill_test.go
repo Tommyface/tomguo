@@ -32,10 +32,11 @@ func TestPendingCoverBackfillRespectsLimit(t *testing.T) {
 	}
 }
 
-func TestBackfillCoversSkipsRetiredSource(t *testing.T) {
+// 内置源已清空，未安装的站源不应进入封面补全队列。
+func TestBackfillCoversSkipsUninstalledSource(t *testing.T) {
 	engine := &nativeEngine{catalogs: map[string][]nativeDrama{}, catalogStates: map[string]nativeCatalogState{}}
 	engine.backfillCovers(sourceHuangguoAI, []nativeDrama{{ID: sourceHuangguoAI + ":1"}})
 	if len(engine.coverBackfill) != 0 {
-		t.Fatalf("retired source must not backfill: %v", engine.coverBackfill)
+		t.Fatalf("未安装的站源不应补封面：%v", engine.coverBackfill)
 	}
 }

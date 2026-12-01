@@ -61,7 +61,7 @@ class DramaXCard extends StatelessWidget {
     // 每张卡片独立重绘边界：滑动时一处的脏区不扩散到整屏卡片。
     return RepaintBoundary(
       child: Material(
-      color: DramaX.card,
+      color: Theme.of(context).colorScheme.surface,
       borderRadius: BorderRadius.circular(DramaX.rLg - 2),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -147,10 +147,10 @@ class DramaXCard extends StatelessWidget {
                     drama.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: DramaX.t1,
+                      color: Theme.of(context).colorScheme.onSurface,
                       height: 1.3,
                     ),
                   ),
@@ -162,7 +162,10 @@ class DramaXCard extends StatelessWidget {
                           drama.category.isEmpty ? '短剧' : drama.category,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10, color: DramaX.t3),
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                       if (sourceCount > 1)

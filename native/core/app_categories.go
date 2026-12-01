@@ -39,13 +39,11 @@ func validNativeCategory(source, category string) bool {
 	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
 		return false
 	}
+	// 模块自己声明的分类由模块负责解释，宿主只做通用字符校验。
+	if moduleTakesOver(canonicalProviderSource(source)) {
+		return true
+	}
 	switch source {
-	case sourceHongguo:
-		for _, genre := range hongguoAppGenres {
-			if category == genre.key {
-				return true
-			}
-		}
 	case sourceHuangguoAI:
 		for _, entry := range nativeAICategories {
 			if category == entry.ID {
@@ -57,59 +55,47 @@ func validNativeCategory(source, category string) bool {
 		return err == nil && id > 0
 	case sourceCloudFront:
 		return strings.TrimSpace(category) == category
-	case sourceHuangju:
-		return category == huangjuNewestCategory || validHuangjuID(category) && !strings.HasPrefix(category, "@")
 	case sourceYeguo:
 		return validYeguoCategory(category)
 	case sourceDSD:
 		return webProviderNumericID.MatchString(category)
-	case sourceSorani:
-		return validSoraniCategory(category)
-	case sourceGuipian:
-		return validGuipianCategory(category)
-	case sourceHanxiaoquan:
-		return validHanxiaoquanCategory(category)
-	// 参考 zhenguojianTV v0.8.31 新增站源。
-	case sourceDuanju51:
-		return validDuanju51Category(category)
-	case sourceHema:
-		return validHemaCategory(category)
-	case sourceChengguo:
-		return category == "" || validChengguoID(category)
-	case sourceHuakui:
-		return category == "" || validHuakuiID(category)
 	case sourceHuangguoMain, sourceHuangguoSelected, sourceHuangguoWelfare:
 		return category == ""
-	case sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceMxdm, sourceJcydm:
-		return true
-	}
+		}
 	return false
 }
 
 func (engine *nativeEngine) nativeCategories(ctx context.Context, source string, force bool) ([]nativeCategory, error) {
 	source = canonicalProviderSource(source)
 	all := []nativeCategory{{Name: "全部"}}
-	switch source {
-	case sourceHongguo:
-		for _, genre := range hongguoAppGenres {
-			all = append(all, nativeCategory{ID: genre.key, Name: genre.name})
+	if moduleTakesOver(source) {
+		items, err := engine.downloader.moduleCategories(ctx, source, force)
+		if err != nil {
+			return nil, err
 		}
+		for _, item := range items {
+			if validNativeCategory(source, item.ID) && item.Name != "" {
+				all = append(all, nativeCategory{ID: item.ID, Name: item.Name})
+			}
+		}
+		if len(all) == 1 {
+			return nil, errors.New("站源暂未返回内容分类，请稍后重试")
+		}
+		engine.mu.Lock()
+		if engine.categoryOptions == nil {
+			engine.categoryOptions = map[string][]nativeCategory{}
+		}
+		engine.categoryOptions[source] = all
+		engine.mu.Unlock()
+		engine.scheduleCatalogSaveLocked()
 		return all, nil
+	}
+	switch source {
 	case sourceHuangguoAI:
 		return append(all, nativeAICategories...), nil
 	case sourceHuangdou:
 		return all, nil
 	// 参考 zhenguojianTV v0.8.31 新增站源：51短剧用固定分类表。
-	case sourceDuanju51:
-		return append(all, duanju51Categories...), nil
-	case sourceEZDMW, sourceHuaguo, sourceWangguo, sourceFaguo, sourceWuguo, sourceMxdm, sourceJcydm:
-		return all, nil
-	}
-	engine.mu.Lock()
-	cached := append([]nativeCategory{}, engine.categoryOptions[source]...)
-	engine.mu.Unlock()
-	if len(cached) > 1 && !force {
-		return cached, nil
 	}
 	d := engine.downloader
 	var err error
@@ -129,12 +115,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 		if err == nil {
 			all = append(all, parseHuangguoVideoCategories(body)...)
 		}
-	case sourceHuangju:
-		var categories []nativeCategory
-		categories, err = d.fetchHuangjuCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
-		}
 	case sourceYeguo:
 		var categories []nativeCategory
 		categories, err = d.fetchYeguoCategories(ctx)
@@ -144,31 +124,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	case sourceDSD:
 		var categories []nativeCategory
 		categories, err = d.fetchDSDCategories(ctx, force)
-		if err == nil {
-			all = append(all, categories...)
-		}
-	case sourceSorani:
-		all = append(all, d.fetchSoraniCategories()...)
-	case sourceGuipian:
-		all = append(all, d.fetchGuipianCategories()...)
-	case sourceHanxiaoquan:
-		all = append(all, d.fetchHanxiaoquanCategories()...)
-	case sourceHuakui:
-		var categories []nativeCategory
-		categories, err = d.fetchHuakuiCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
-		}
-	case sourceChengguo:
-		var categories []nativeCategory
-		categories, err = d.fetchChengguoCategories(ctx)
-		if err == nil {
-			all = append(all, categories...)
-		}
-	// 参考 zhenguojianTV v0.8.31：河马分类表在 /browse 页面数据里。
-	case sourceHema:
-		var categories []nativeCategory
-		categories, err = d.fetchHemaCategories(ctx)
 		if err == nil {
 			all = append(all, categories...)
 		}

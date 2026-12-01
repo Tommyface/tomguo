@@ -1578,8 +1578,9 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   Widget build(BuildContext context) {
-    final inherited = Theme.of(context);
-    final theme = _television ? televisionTheme(inherited) : inherited;
+    final theme = _television
+        ? televisionTheme(AppTheme.dark)
+        : AppTheme.dark;
     return Theme(
       data: theme,
       child: Builder(

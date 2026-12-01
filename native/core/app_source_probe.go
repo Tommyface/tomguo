@@ -173,6 +173,12 @@ func (engine *nativeEngine) probeSources(ctx context.Context, sources []string, 
 func (engine *nativeEngine) sourceReachable(source string) (bool, string) {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
+	return engine.sourceReachableLocked(source)
+}
+
+// sourceReachableLocked 供已经持有 engine.mu 的调用方复用，
+// 避免同一批查询对同一把锁反复加解锁。
+func (engine *nativeEngine) sourceReachableLocked(source string) (bool, string) {
 	probe, found := engine.sourceProbes[canonicalProviderSource(source)]
 	if !found || probe.stale() {
 		return true, ""

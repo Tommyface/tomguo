@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 )
 
 // 站源整合：把各站源各自的 Category 归一成统一的内容类型 contentKind。
@@ -59,29 +57,11 @@ const (
 	kindAIHuanlian = "ai_huanlian"
 )
 
-var aggregateNoise = regexp.MustCompile(`(?i)[（(\[【]?(全集|完整版|高清|HD|国语|粤语|短剧|免费|抢先|独家)[)）\]】]?`)
-
 // normalizeAggregateTitle 生成聚合键：去噪后缀、去标点空白、全角转半角、小写。
+// normalizeAggregateTitle 生成聚合键：三段式（剥噪 → 繁简/数字归一 → 字符过滤）。
+// 实现位于 aggregate_title.go，与 titlesMatch 共用同一套规则。
 func normalizeAggregateTitle(title string) string {
-	title = strings.TrimSpace(title)
-	title = strings.ToLower(title)
-	title = strings.Map(func(r rune) rune {
-		if r >= 0xFF01 && r <= 0xFF5E {
-			return r - 0xFEE0
-		}
-		if unicode.IsSpace(r) {
-			return -1
-		}
-		return r
-	}, title)
-	title = aggregateNoise.ReplaceAllString(title, "")
-	var builder strings.Builder
-	for _, r := range title {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			builder.WriteRune(r)
-		}
-	}
-	return builder.String()
+	return aggregateTitleKey(title)
 }
 
 // inferContentKind 按优先级推断统一内容类型。
@@ -158,6 +138,49 @@ func moduleManifestByID(id string) *moduleManifest {
 // 首屏只等这批源即可出卡片，剩余源在后台继续补，避免被慢源拖住。
 const aggregatePriorityCount = 4
 
+// aggregateSourceIDs 返回聚合要跑的源集合：注册表里有目录能力的源优先，
+// 再并上调用方给的固定顺序。源清单不再从模块清单或内置分发表推导。
+func aggregateSourceIDs() []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(crossSourceOrder)+sourceAdapters.Len())
+	add := func(id string) {
+		normalized := canonicalProviderSource(id)
+		if normalized == "" {
+			normalized = strings.ToLower(strings.TrimSpace(id))
+		}
+		if normalized == "" || seen[normalized] {
+			return
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	for _, id := range crossSourceOrder {
+		add(id)
+	}
+	for _, item := range sourceAdapters.List() {
+		if item.Meta().AllowEmptyCatalog {
+			continue
+		}
+		add(item.ID())
+	}
+	return out
+}
+
+// aggregateCatalogOnce 走适配层策略执行单源目录：超时、重试、限速、健康统计。
+func (engine *nativeEngine) aggregateCatalogOnce(ctx context.Context, src string, input nativeInput) (nativeCatalogResult, error) {
+	var result nativeCatalogResult
+	runner := sourceAdapters.Runner(src)
+	err := runner.Run(ctx, "catalog", func(callCtx context.Context) error {
+		value, callErr := engine.nativeCatalog(callCtx, input)
+		if callErr != nil {
+			return classifyAggregateError(callErr)
+		}
+		result = value
+		return nil
+	})
+	return result, err
+}
+
 // aggregateSourceItems 并发拉取每个源的目录页；单源失败不影响整体。
 func (engine *nativeEngine) aggregateSourceItems(ctx context.Context, sources []string, page int, category, query string) (map[string][]nativeDrama, map[string]string) {
 	out := make(map[string][]nativeDrama, len(sources))
@@ -183,7 +206,7 @@ func (engine *nativeEngine) aggregateSourceItems(ctx context.Context, sources []
 			child, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
 			input := nativeInput{Source: src, Page: page, Category: category, Query: query}
-			result, err := engine.nativeCatalog(child, input)
+			result, err := engine.aggregateCatalogOnce(child, src, input)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -205,15 +228,25 @@ func aggregateByTitle(perSource map[string][]nativeDrama, adultView bool) []nati
 // aggregateByTitleTagged 在 sourcesTagged 时不再按模块清单判断成人源，改用调用方给的源集合。
 func aggregateByTitleTagged(perSource map[string][]nativeDrama, adultView, sourcesTagged bool) []nativeAggregateItem {
 	buckets := map[string][]nativeDrama{}
+	// 同一源里可能有多个同名条目（分季/重复上架），只保留一条参与跨源合并，
+	// 否则 sourceCount 会把同一个源算成多个来源。
+	seenInSource := map[string]map[string]bool{}
 	for source, items := range perSource {
 		if !sourcesTagged && sourceIsAdult(source) != adultView {
 			continue
 		}
+		if seenInSource[source] == nil {
+			seenInSource[source] = map[string]bool{}
+		}
 		for _, item := range items {
-			key := normalizeAggregateTitle(item.Title)
-			if key == "" {
+			if isGenericAggregateTitle(item.Title) {
 				continue
 			}
+			key := normalizeAggregateTitle(item.Title)
+			if key == "" || seenInSource[source][key] {
+				continue
+			}
+			seenInSource[source][key] = true
 			buckets[key] = append(buckets[key], item)
 		}
 	}
@@ -263,7 +296,25 @@ func aggregateByTitleTagged(perSource map[string][]nativeDrama, adultView, sourc
 	return out
 }
 
+// aggregateMode 归一化聚合取数策略。
+func aggregateMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "instant":
+		return "instant"
+	case "force":
+		return "force"
+	default:
+		return "refresh"
+	}
+}
+
 func (engine *nativeEngine) nativeAggregateCatalog(ctx context.Context, input nativeInput) (result nativeAggregateResult, err error) {
+	// instant：只读缓存，绝不联网。首屏用它拿到零延迟的第一帧。
+	if aggregateMode(input.Mode) == "instant" {
+		cached := engine.nativeAggregateCached(input)
+		cached.Cached = true
+		return cached, nil
+	}
 	// 完整聚合结果短期复用：切类型/切视图来回翻时不再每轮重新联网。
 	// refine 是后台补拉，必须绕过缓存；分页只缓存当前页。
 	if !input.Refine && strings.TrimSpace(input.Query) == "" {
@@ -280,8 +331,7 @@ func (engine *nativeEngine) nativeAggregateCatalog(ctx context.Context, input na
 	}
 	sources := input.Sources
 	if len(sources) == 0 {
-		sources = crossSourceOrder
-		sources = append(sources, moduleCrossSourceOrder()...)
+		sources = aggregateSourceIDs()
 	}
 	// 首屏只等优先级高的前几路源，返回 partial=true；其余源后台继续取。
 	// 调用方拿到 partial 后可用同一 groupId 再发一次请求合并完整结果。
@@ -359,8 +409,7 @@ func (engine *nativeEngine) nativeAggregateSources(ctx context.Context, input na
 func (engine *nativeEngine) nativeAggregateCached(input nativeInput) nativeAggregateResult {
 	sources := input.Sources
 	if len(sources) == 0 {
-		sources = crossSourceOrder
-		sources = append(sources, moduleCrossSourceOrder()...)
+		sources = aggregateSourceIDs()
 	}
 	perSource := make(map[string][]nativeDrama, len(sources))
 	for _, raw := range sources {

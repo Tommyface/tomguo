@@ -37,35 +37,35 @@ abstract final class AppTheme {
 
   static ThemeData _theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
-    final background = dark ? DramaX.bg1 : const Color(0xFFFAF8F6);
+    final background = dark ? DramaX.bg1 : DramaXLight.bg0;
     // DramaX 色板：品牌红只用于「当前状态」，CTA 黄只用于「下一步动作」。
     final scheme = ColorScheme.fromSeed(
       seedColor: DramaX.brand,
       brightness: brightness,
-      primary: dark ? DramaX.brand : const Color(0xFFAD3826),
+      primary: dark ? DramaX.brand : DramaXLight.brand,
       onPrimary: Colors.white,
       primaryContainer: dark
           ? const Color(0xFF4A1220)
-          : const Color(0xFFFFE0D8),
+          : const Color(0xFFFDECEF),
       onPrimaryContainer: dark
           ? const Color(0xFFFFD9E0)
-          : const Color(0xFF4B160D),
+          : const Color(0xFF7A0E22),
       // 黄只给 CTA，不给选中态。
-      tertiary: dark ? DramaX.cta : const Color(0xFF8A6100),
-      surface: dark ? DramaX.bg2 : Colors.white,
-      onSurface: dark ? DramaX.t1 : const Color(0xFF252328),
-      onSurfaceVariant: dark ? DramaX.t2 : const Color(0xFF68636C),
-      outline: dark ? const Color(0xFF4A4A52) : const Color(0xFF7C757D),
-      outlineVariant: dark ? DramaX.line : const Color(0xFFE3DFDC),
-      surfaceContainerLowest: dark ? DramaX.bg0 : Colors.white,
-      surfaceContainerLow: dark ? DramaX.bg1 : const Color(0xFFF7F3F0),
-      surfaceContainer: dark ? DramaX.card : const Color(0xFFF2EEEB),
+      tertiary: dark ? DramaX.cta : DramaXLight.cta,
+      surface: dark ? DramaX.bg2 : DramaXLight.card,
+      onSurface: dark ? DramaX.t1 : DramaXLight.t1,
+      onSurfaceVariant: dark ? DramaX.t2 : DramaXLight.t2,
+      outline: dark ? const Color(0xFF4A4A52) : const Color(0xFFB0B0BA),
+      outlineVariant: dark ? DramaX.line : DramaXLight.line,
+      surfaceContainerLowest: dark ? DramaX.bg0 : DramaXLight.bg1,
+      surfaceContainerLow: dark ? DramaX.bg1 : const Color(0xFFF7F7F9),
+      surfaceContainer: dark ? DramaX.card : DramaXLight.bg2,
       surfaceContainerHigh: dark
           ? DramaX.bg3
-          : const Color(0xFFEDE8E5),
+          : DramaXLight.bg3,
       surfaceContainerHighest: dark
           ? const Color(0xFF232327)
-          : const Color(0xFFE6E0DC),
+          : const Color(0xFFE0E0E6),
       surfaceTint: Colors.transparent,
     );
 

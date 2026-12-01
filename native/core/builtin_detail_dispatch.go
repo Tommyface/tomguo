@@ -1,0 +1,79 @@
+package core
+
+import "context"
+
+// builtinDetailOutcome 是内置源详情抓取的统一返回。
+//
+// 与目录那层一样，每个源的特殊处理都收进结构体字段里：
+// 之前 nativeDetail 在 switch 之后还跟着三段 `if source == X` 的补充逻辑，
+// 现在这些差异由表项自己声明（Enrich / EpisodesFromRaw），主流程不再认识任何站点。
+type builtinDetailOutcome struct {
+	Title    string
+	Raw      Drama
+	Chapters []Chapter
+	// EpisodesFromRaw 表示集数应取 max(归一化 raw 的 Episodes)，用于源返回的分集数与详情页不一致的站点。
+	EpisodesFromRaw bool
+	// Enrich 在通用收尾之前调用，供源补充缓存里的额外信息（封面、简介等）。
+	Enrich func(d *Downloader, ctx context.Context, drama *nativeDrama)
+}
+
+// builtinDetailFunc 是内置源详情抓取的统一签名。
+type builtinDetailFunc func(engine *nativeEngine, d *Downloader, ctx context.Context, source, sourceID string) (builtinDetailOutcome, error)
+
+// detailFetchFunc 是「签名已经统一」的详情抓取函数。
+type detailFetchFunc func(d *Downloader, ctx context.Context, sourceID string) (Drama, []Chapter, error)
+
+func simpleDetail(fetch detailFetchFunc) builtinDetailFunc {
+	return func(engine *nativeEngine, d *Downloader, ctx context.Context, source, sourceID string) (builtinDetailOutcome, error) {
+		raw, chapters, err := fetch(d, ctx, sourceID)
+		return builtinDetailOutcome{Raw: raw, Chapters: chapters}, err
+	}
+}
+
+// sourceDetailFetch 是「带 source 参数」的详情抓取函数。
+type sourceDetailFetch func(d *Downloader, ctx context.Context, source, sourceID string) (Drama, []Chapter, error)
+
+func sourceDetail(fetch sourceDetailFetch) builtinDetailFunc {
+	return func(engine *nativeEngine, d *Downloader, ctx context.Context, source, sourceID string) (builtinDetailOutcome, error) {
+		raw, chapters, err := fetch(d, ctx, source, sourceID)
+		return builtinDetailOutcome{Raw: raw, Chapters: chapters}, err
+	}
+}
+
+func maccmsDetail(source string) builtinDetailFunc {
+	return sourceDetail(func(d *Downloader, ctx context.Context, _ string, sourceID string) (Drama, []Chapter, error) {
+		return d.fetchMaccmsDetail(ctx, source, sourceID)
+	})
+}
+
+// builtinDetailTable 是内置源详情抓取的唯一分发表，与 builtinCatalogTable 一一对应。
+var builtinDetailTable = map[string]builtinDetailFunc{}
+
+
+// 有些源的列表页集数少于详情页，收尾时取两者的较大值。
+// 主程序不内置任何源，这张表默认是空的；内置实现删除后不再有登记项。
+var detailEpisodesFromRaw = map[string]bool{}
+
+func withEpisodesFromRaw(inner builtinDetailFunc) builtinDetailFunc {
+	return func(engine *nativeEngine, d *Downloader, ctx context.Context, source, sourceID string) (builtinDetailOutcome, error) {
+		out, err := inner(engine, d, ctx, source, sourceID)
+		out.EpisodesFromRaw = true
+		return out, err
+	}
+}
+
+// runBuiltinDetail 按源查表执行。第二个返回值表示该源是否有内置实现。
+func runBuiltinDetail(engine *nativeEngine, d *Downloader, ctx context.Context, source, sourceID string) (builtinDetailOutcome, bool, error) {
+	fetch, ok := builtinDetailTable[source]
+	if !ok {
+		return builtinDetailOutcome{}, false, nil
+	}
+	out, err := fetch(engine, d, ctx, source, sourceID)
+	return out, true, err
+}
+
+// builtinDetailKnown 报告某源是否有内置的详情实现。
+func builtinDetailKnown(source string) bool {
+	_, ok := builtinDetailTable[source]
+	return ok
+}

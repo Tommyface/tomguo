@@ -1,0 +1,17 @@
+{
+  "id": "51duanju",
+  "name": "51短剧",
+  "version": "1.0.0",
+  "description": "51短剧：迁移自内置实现。",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "www.51duanju.com"
+  ],
+  "capabilities": [
+    "cover"
+  ],
+  "allowEmptyCatalog": true,
+  "mainSha256": "8f6ef21e759135b16d6983be9b35e27b1c08897a3a1e2a61cd6283ab3d8ac91c"
+}

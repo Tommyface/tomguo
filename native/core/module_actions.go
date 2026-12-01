@@ -25,13 +25,24 @@ type moduleStatus struct {
 }
 
 func (engine *nativeEngine) listModules() []moduleStatus {
+	// 只读查询，整批只取一次锁：模块数多时逐个 applySourceHealth 会反复
+	// 抢 engine.mu，赶上慢源任务持锁就会排队成「加载中」。
+	var probes map[string]nativeSourceProbe
+	if engine != nil {
+		engine.mu.Lock()
+		probes = make(map[string]nativeSourceProbe, len(engine.sourceProbes))
+		for key, probe := range engine.sourceProbes {
+			probes[key] = probe
+		}
+		engine.mu.Unlock()
+	}
 	out := make([]moduleStatus, 0, len(bundledModules))
 	seen := map[string]bool{}
 	// 内置站源排前面，卸载不掉，只能停用。
 	for _, manifest := range bundledModules {
 		seen[manifest.ID] = true
 		status := moduleStatus{moduleManifest: manifest, Installed: true, Builtin: true}
-		engine.applySourceHealth(&status)
+		applySourceHealthFromProbes(&status, probes)
 		out = append(out, status)
 	}
 	for _, manifest := range ModuleManifests() {
@@ -46,7 +57,7 @@ func (engine *nativeEngine) listModules() []moduleStatus {
 		if module := moduleSource(manifest.ID); module != nil {
 			status.Warnings = module.Warnings()
 		}
-		engine.applySourceHealth(&status)
+		applySourceHealthFromProbes(&status, probes)
 		out = append(out, status)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -56,6 +67,31 @@ func (engine *nativeEngine) listModules() []moduleStatus {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// applySourceHealthFromProbes 用已取好的探测快照判定可达性，
+// 不再回头抢 engine.mu。
+func applySourceHealthFromProbes(status *moduleStatus, probes map[string]nativeSourceProbe) {
+	if status.Retired {
+		status.Disabled = true
+		status.DisabledReason = status.RetiredReason
+		if status.DisabledReason == "" {
+			status.DisabledReason = "该站源已停用"
+		}
+		return
+	}
+	probe, found := probes[canonicalProviderSource(status.ID)]
+	if !found || probe.stale() {
+		return
+	}
+	if probe.Reachable {
+		return
+	}
+	status.Disabled = true
+	status.DisabledReason = probe.Error
+	if status.DisabledReason == "" {
+		status.DisabledReason = "站源入口不可达"
+	}
 }
 
 func (engine *nativeEngine) applySourceHealth(status *moduleStatus) {
@@ -134,17 +170,17 @@ func (engine *nativeEngine) installModule(zipPath string) (moduleStatus, error) 
 		}
 	}
 
-	if _, err := readModule(target); err != nil {
+	module, err := readModule(target)
+	if err != nil {
 		_ = os.RemoveAll(target)
 		return moduleStatus{}, err
 	}
-	moduleRegistry.Lock()
-	delete(moduleRegistry.modules, manifest.ID)
-	moduleRegistry.Unlock()
-	if _, err := LoadModules(engine.directory); err != nil {
-		return moduleStatus{}, err
-	}
-	status := moduleStatus{moduleManifest: manifest, Installed: true, Root: target}
+	dropModule(manifest.ID)
+	// 只登记本次安装的模块。早先这里走全量 LoadModules，会把所有已装模块
+	// 重新解析、重算摘要、重新编译一遍；模块一多，在手机上装一个包要等几十
+	// 秒，界面就表现为导入后一直转圈。
+	storeModule(module)
+	status := moduleStatus{moduleManifest: module.manifest, Installed: true, Root: target}
 	if module := moduleSource(manifest.ID); module != nil {
 		// 用重新注册后的清单回报，capabilities 已是过滤后的结果。
 		status.moduleManifest = module.manifest
@@ -161,9 +197,7 @@ func (engine *nativeEngine) removeModule(id string) error {
 	if !moduleIDPattern.MatchString(id) {
 		return errors.New("模块标识无效")
 	}
-	moduleRegistry.Lock()
-	delete(moduleRegistry.modules, id)
-	moduleRegistry.Unlock()
+	dropModule(id)
 	// 卸载即清空该模块的存储，避免残留令牌与设备标识。
 	DropModuleStorage(id)
 	target := filepath.Join(moduleRoot(engine.directory), id)
