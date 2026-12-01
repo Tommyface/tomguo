@@ -2182,7 +2182,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   Widget _episodePanel({bool compact = false}) {
     final colors = Theme.of(context).colorScheme;
     return DefaultTextStyle.merge(
-      style: TextStyle(color: colors.onSurface),
+      style: const TextStyle(color: Color(0xFF141418)),
       child: ColoredBox(
         color: colors.surface,
         child: PlayerEpisodeGrid(
