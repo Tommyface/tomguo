@@ -427,8 +427,10 @@ class RemoteEpisodeButton extends StatelessWidget {
                 fontSize: compact ? 14 : 20,
                 fontWeight: current ? FontWeight.w700 : FontWeight.w500,
                 color: current
-                    ? null
-                    : Theme.of(context).colorScheme.onSurface,
+                    ? Colors.white
+                    : Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white
+                    : const Color(0xFF141418),
               ),
             ),
           ),

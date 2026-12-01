@@ -2179,14 +2179,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
-  Widget _episodePanel({bool compact = false}) => ColoredBox(
-    color: Theme.of(context).colorScheme.surface,
-    child: PlayerEpisodeGrid(
-      episodes: widget.detail.episodes,
-      currentIndex: _index,
-      compact: compact,
-      title: compact ? '剧集' : '选集',
-      onSelected: (index) => _play(index),
-    ),
-  );
+  Widget _episodePanel({bool compact = false}) {
+    final colors = Theme.of(context).colorScheme;
+    return DefaultTextStyle.merge(
+      style: TextStyle(color: colors.onSurface),
+      child: ColoredBox(
+        color: colors.surface,
+        child: PlayerEpisodeGrid(
+          episodes: widget.detail.episodes,
+          currentIndex: _index,
+          compact: compact,
+          title: compact ? '剧集' : '选集',
+          onSelected: (index) => _play(index),
+        ),
+      ),
+    );
+  }
 }
