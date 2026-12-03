@@ -774,6 +774,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _selectedDramas.clear();
     _search.text = query.trim();
     _debounce?.cancel();
+    if (_search.text.isNotEmpty && _aggregateFirst) {
+      setState(() => _aggregateFirst = false);
+    }
     if (_search.text.isNotEmpty) {
       unawaited(
         saveUserChange(
