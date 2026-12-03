@@ -214,6 +214,7 @@ class _AppBootstrapState extends State<AppBootstrap>
                   module.id,
                   module.name,
                   module.description.isEmpty ? '站源模块' : module.description,
+                  capabilities: module.capabilities,
                 ),
               ),
         );
