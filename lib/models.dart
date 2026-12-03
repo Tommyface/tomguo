@@ -1,11 +1,18 @@
 import 'dart:convert';
 
 class SourceSite {
-  const SourceSite(this.id, this.name, this.description);
+  const SourceSite(
+    this.id,
+    this.name,
+    this.description, {
+    this.capabilities = const [],
+  });
   final String id;
   final String name;
   final String description;
+  final List<String> capabilities;
   bool get onlineSearch =>
+      capabilities.contains('search') ||
       id == 'hongguo' ||
       pagedSearch ||
       // 参考 zhenguojianTV v0.8.31 新增站源的在线搜索能力。
