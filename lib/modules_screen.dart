@@ -294,6 +294,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
                 module.id,
                 module.name,
                 module.description.isEmpty ? '站源模块' : module.description,
+                capabilities: module.capabilities,
               ),
             ),
       );
