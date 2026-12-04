@@ -652,6 +652,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final query = _onlineSearch
         ? (typed.isNotEmpty ? typed : _submittedQuery)
         : '';
+    if (query.isNotEmpty) {
+      useCache = false;
+      cacheOnly = false;
+    }
     setState(() {
       _error = null;
       if (query.isNotEmpty) _categorySelections[group.id] = '';
