@@ -5,7 +5,7 @@
   "description": "51短剧：迁移自内置实现。",
   "runtime": "js",
   "api": 1,
-  "adult": false,
+  "adult": true,
   "hosts": [
     "www.51duanju.com"
   ],
