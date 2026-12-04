@@ -244,9 +244,10 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
   }
 
   Future<void> _load({bool more = false}) async {
-    if (more ? _loadingMore : _inFlight) return;
-    if (more && !_hasMore) return;
-    if (!more) _inFlight = true;
+    if (more) {
+      if (_loadingMore || !_hasMore) return;
+    }
+    _inFlight = true;
     final seq = ++_loadSeq;
     final page = more ? _page + 1 : 1;
     final groupId = more || _groupId.isNotEmpty
@@ -422,9 +423,11 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
         children: [
           const SizedBox(height: 60),
           Text(
-            _ctl.adultView
-                ? '成人视图下暂无内容，检查成人站源是否已安装启用。'
-                : '当前分类下暂无内容，换一个分类或下拉刷新。',
+            widget.query.isNotEmpty
+                ? '没有找到与「${widget.query}」相关的作品，换个关键词试试。'
+                : _ctl.adultView
+                    ? '成人视图下暂无内容，检查成人站源是否已安装启用。'
+                    : '当前分类下暂无内容，换一个分类或下拉刷新。',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium,
           ),
