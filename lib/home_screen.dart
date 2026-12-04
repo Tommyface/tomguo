@@ -393,10 +393,13 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (_showRecommendations) _changeCategory('');
-    final hadQuery = _search.text.isNotEmpty;
+    final hadQuery = _search.text.isNotEmpty || _submittedQuery.isNotEmpty;
     setState(() {
       _searchVisible = !_searchVisible;
-      if (!_searchVisible) _search.clear();
+      if (!_searchVisible) {
+        _search.clear();
+        _submittedQuery = '';
+      }
     });
     if (!_searchVisible && hadQuery) _searchChanged('');
   }
@@ -782,8 +785,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _search.text = query.trim();
     _submittedQuery = query.trim();
     _debounce?.cancel();
-    if (_search.text.isNotEmpty && _aggregateFirst) {
-      setState(() => _aggregateFirst = false);
+    if (_aggregateFirst) {
+      setState(() {});
     }
     if (_search.text.isNotEmpty) {
       unawaited(
@@ -1483,6 +1486,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         controller: _aggregate,
                         sources: _allSites(),
                         catalogRevision: _catalogRevision,
+                        query: _submittedQuery,
                       )
                     : _catalog(
                         selectionInBody: desktop || television,
