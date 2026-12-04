@@ -263,8 +263,29 @@ func (engine *nativeEngine) cancelSourceTask(source string) nativeSourceStatus {
 	return engine.sourceStatusLocked(source)
 }
 
+// sourceTaskSlots 限制同时运行的站源任务数量。
+//
+// 站源管理里一次点「更新」会把所有源一起拉起来，每个源又要翻页、补齐资料、
+// 抓详情，十三个源同时打出去会互相抢出口带宽，最后每个都撞上 3 分钟上限，
+// 界面上一片「本次站源任务超时」。排队跑完比一起超时有用得多。
+var sourceTaskSlots = make(chan struct{}, 3)
+
 func (engine *nativeEngine) runSourceTask(ctx context.Context, source, operation string, drama nativeDrama, task *nativeSourceTask) {
 	var err error
+	select {
+	case sourceTaskSlots <- struct{}{}:
+		defer func() { <-sourceTaskSlots }()
+	case <-ctx.Done():
+		engine.mu.Lock()
+		delete(engine.sourceTasks, source)
+		record := engine.sourceRecords[source]
+		record.Running, record.FinishedAt = false, time.Now()
+		record.Stage, record.Error = "已停止", "已保留更新内容，可稍后继续"
+		engine.sourceRecords[source] = record
+		engine.saveSourceRecordsLocked()
+		engine.mu.Unlock()
+		return
+	}
 	defer func() {
 		if recover() != nil {
 			err = errors.New("站源任务处理失败，已保留缓存")
