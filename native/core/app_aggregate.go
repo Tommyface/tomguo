@@ -203,7 +203,7 @@ func (engine *nativeEngine) aggregateSourceItems(ctx context.Context, sources []
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			child, cancel := context.WithTimeout(ctx, 60*time.Second)
+			child, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			input := nativeInput{Source: src, Page: page, Category: category, Query: query}
 			result, err := engine.aggregateCatalogOnce(child, src, input)
