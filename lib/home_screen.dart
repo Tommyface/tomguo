@@ -769,8 +769,12 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_browser.cancel());
       _loading = _loadingMore = false;
     }
+    final typed = query.trim();
+    if (typed.isEmpty && _submittedQuery.isNotEmpty) {
+      _submittedQuery = '';
+    }
     setState(() {});
-    if (_onlineSearch && query.trim().isEmpty) {
+    if (_onlineSearch && typed.isEmpty) {
       _debounce = Timer(const Duration(milliseconds: 300), () => _load());
     }
   }
