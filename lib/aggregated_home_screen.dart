@@ -163,9 +163,19 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
   void _onControllerChanged() {
     final change = _ctl.lastChange;
     _groupId = '';
-    // 不再清空 _items：清空会让用户看到整屏闪掉再回来，也丢了滚动位置。
-    // 三类变更统一先拿内存缓存重排（Go 侧 aggregateCached，毫秒级），
-    // 只有「站源范围变了」或「缓存太久」才继续走网络补充。
+    if (change == AggregateChange.sources) {
+      // 勾选站源必须真正换一批数据：缓存重排会留下上一批条目，
+      // 用户会看到「只选了 A，列表里却是 B 的剧」。
+      setState(() {
+        _items = const [];
+        _page = 1;
+        _hasMore = false;
+        _warning = '';
+        _error = '';
+      });
+      unawaited(_load());
+      return;
+    }
     unawaited(_refreshFromCache(change: change));
   }
 
@@ -436,7 +446,18 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
       return ListView(
         padding: const EdgeInsets.all(24),
         children: [
-          const SizedBox(height: 60),
+          if (_warning.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 40, bottom: 8),
+              child: Text(
+                _warning,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          SizedBox(height: _warning.isNotEmpty ? 12 : 60),
           Text(
             widget.query.isNotEmpty
                 ? '没有找到与「${widget.query}」相关的作品，换个关键词试试。'
