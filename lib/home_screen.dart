@@ -145,6 +145,16 @@ class _HomeScreenState extends State<HomeScreen> {
   bool get _searchSuggestions =>
       _group.sources.any((source) => source.searchSuggestions);
   String get _searchHint {
+    if (_aggregateFirst) {
+      final sites = _scopedSites;
+      final online = sites.where((source) => source.onlineSearch).toList();
+      if (online.isEmpty) {
+        return '筛选本机已更新剧库';
+      }
+      return online.length == sites.length
+          ? '搜索已选 ${sites.length} 个站源'
+          : '搜索 ${online.length} 个站源及本机剧库';
+    }
     final online = _group.sources
         .where((source) => source.onlineSearch)
         .toList();
