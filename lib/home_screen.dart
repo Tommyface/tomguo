@@ -362,7 +362,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _selectionMode = false;
       _selectedDramas.clear();
       _categorySelections[_group.id] = category;
-      if (_onlineSearch) {
+      if (_onlineSearch && category.isNotEmpty) {
         _search.clear();
         _submittedQuery = '';
       }
@@ -648,7 +648,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (more && (_loading || _loadingMore || !_hasMore)) return;
     final generation = ++_generation;
     final group = _group;
-    final query = _onlineSearch ? _search.text.trim() : '';
+    final typed = _search.text.trim();
+    final query = _onlineSearch
+        ? (typed.isNotEmpty ? typed : _submittedQuery)
+        : '';
     setState(() {
       _error = null;
       if (query.isNotEmpty) _categorySelections[group.id] = '';
@@ -773,6 +776,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _selectionMode = false;
     _selectedDramas.clear();
     _search.text = query.trim();
+    _submittedQuery = query.trim();
     _debounce?.cancel();
     if (_search.text.isNotEmpty && _aggregateFirst) {
       setState(() => _aggregateFirst = false);
