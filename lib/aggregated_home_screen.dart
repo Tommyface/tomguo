@@ -287,9 +287,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
         _hasMore = result.hasMore;
         _loading = false;
         _loadingMore = false;
-        _warning = result.failedSources.isEmpty
-            ? ''
-            : '${result.failedSources.length} 个站源本轮未响应';
+        _warning = _warningText(result.failedSources);
       });
       if (result.partial && !more && mounted) {
         unawaited(_loadRefinement(groupId, seq));
@@ -323,9 +321,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
       setState(() {
         _items = result.items;
         _hasMore = result.hasMore;
-        _warning = result.failedSources.isEmpty
-            ? ''
-            : '${result.failedSources.length} 个站源本轮未响应';
+        _warning = _warningText(result.failedSources);
       });
     } catch (_) {}
   }
@@ -335,6 +331,25 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
   /// 需求是「点进详情页自动加载剧集最多的站源」。原来这里进的是一个
   /// 中介列表页，用户还得自己挑一行 —— 既多一次点击，也把每个源的
   /// 详情都拉了一遍才罢休。
+  /// 失败源提示：列出源名而不是只报个数，方便直接判断是谁没响应。
+  String _warningText(Map<String, String> failed) {
+    if (failed.isEmpty) return '';
+    final names = <String>[];
+    failed.keys.forEach((id) {
+      var label = id;
+      for (final source in widget.sources) {
+        if (source.id == id) {
+          label = source.name;
+          break;
+        }
+      }
+      if (!names.contains(label)) names.add(label);
+    });
+    names.sort();
+    if (names.length <= 2) return '${names.join('、')}本轮未响应';
+    return '${names.take(2).join('、')} 等 ${names.length} 个站源本轮未响应';
+  }
+
   AggregatedSource? _primarySource(AggregatedDrama item) {
     if (item.sources.isEmpty) return null;
     final sorted = [...item.sources]..sort((a, b) {
