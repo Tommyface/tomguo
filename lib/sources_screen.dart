@@ -239,6 +239,32 @@ class _SourcesScreenState extends State<SourcesScreen> {
     );
   }
 
+  int get _runningCount =>
+      _statuses.values.where((status) => status.running).length;
+
+  Future<void> _runAll(String operation) async {
+    final targets = [
+      for (final source in widget.store.sources)
+        if (!_pending.contains(source.id)) source,
+    ];
+    if (targets.isEmpty) return;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已排队 ${targets.length} 个站源，每次最多 3 个同时更新'),
+        ),
+      );
+    }
+    for (var index = 0; index < targets.length; index += 3) {
+      final end = index + 3 < targets.length ? index + 3 : targets.length;
+      await Future.wait([
+        for (final source in targets.sublist(index, end))
+          _run(source, operation),
+      ]);
+      if (!mounted) return;
+    }
+  }
+
   Future<void> _run(SourceSite source, String operation) async {
     if (_pending.contains(source.id)) return;
     final epoch = widget.store.profileEpoch;
@@ -342,11 +368,40 @@ class _SourcesScreenState extends State<SourcesScreen> {
                 padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
                 children: [
                   const Padding(
-                    padding: EdgeInsets.only(bottom: 16),
+                    padding: EdgeInsets.only(bottom: 12),
                     child: Text(
                       '各站源可分别更新和检测。更新会查找新剧、继续加载一页历史内容，并分批补齐资料；离开此页后任务继续。',
                     ),
                   ),
+                  if (sources.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Row(
+                        children: [
+                          FilledButton.icon(
+                            key: const ValueKey('update-all'),
+                            onPressed: _runningCount > 0
+                                ? null
+                                : () => _runAll('update'),
+                            icon: const Icon(Icons.playlist_add_check_rounded),
+                            label: Text(
+                              _runningCount > 0
+                                  ? '更新中 $_runningCount / ${sources.length}'
+                                  : '更新全部站源',
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              _runningCount > 0
+                                  ? '每次最多 3 个同时更新，其余排队等待，完成一个补一个。'
+                                  : '一次把全部站源排进队列，不需要逐个点。',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   if (sources.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(24),
