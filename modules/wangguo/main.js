@@ -94,7 +94,11 @@ function parseCardsRegex(html) {
     var id = detailId(m[1]);
     if (!id || seen[id]) continue;
     var inner = m[2];
-    var title = strip((inner.match(/title=["']([^"']+)["']/i) || [])[1] || inner.replace(/<[^>]+>/g, ' '));
+    var tag = m[0];
+    var title = strip((tag.match(/title=["']([^"']+)["']/i) || [])[1]
+      || (inner.match(/alt=["']([^"']+)["']/i) || [])[1]
+      || inner.replace(/<[^>]+>/g, ' '));
+    if (/^(?:\d{4}\s*)?(?:全集|完结|更新中|已完结)?$/i.test(title)) continue;
     if (!title || title.length > 120) continue;
     seen[id] = true;
     var cm = /(?:src|data-original|data-src)=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i.exec(inner) || /(?:src|data-original|data-src)=["']([^"']+)["']/i.exec(inner);
@@ -126,10 +130,10 @@ function parseCards(html) {
   }
   return parseCardsRegex(html);
 }
-function parseDetail(html, pageUrl) {
+function parseDetail(html, pageUrl, dramaId) {
   var title = '';
   var tm = /<h1[^>]*>([\s\S]{0,300}?)<\/h1>/i.exec(html) || /<title>([\s\S]{0,300}?)<\/title>/i.exec(html);
-  if (tm) title = strip(tm[1]).split(/[-_|]/)[0].trim();
+  if (tm) title = strip(tm[1]).split(/[-_|]/)[0].trim().replace(/\s*(?:全集|完结|更新中|已完结)$/, '').trim();
   var episodes = [], seen = {};
   var re = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi, m;
   while ((m = re.exec(html)) !== null) {
@@ -140,13 +144,14 @@ function parseDetail(html, pageUrl) {
     if (!t || /APP|下载|客户端/i.test(t)) continue;
     seen[url] = true;
     var num = epNumber(t) || episodes.length + 1;
+    if (/^(?:立即播放|播放|观看|正片)$/.test(t)) t = '第 ' + num + ' 集';
     episodes.push({ title: t, url: url, number: num });
   }
   if (!episodes.length) return null;
   episodes.sort(function(a, b) { return a.number - b.number; });
   var ch = episodes.map(function(e) { return { id: 'wangguo:' + (host.dramaId ? '' : '') + e.number, source: 'wangguo', sourceId: String(e.number), title: e.title,
     videoUrl: 'maccms-play://' + e.number, pageUrl: e.url, referer: SITE + '/', currentEpisode: String(e.number) }; });
-  return { id: 'wangguo:' + (arguments[2] || ''), source: 'wangguo', title: title, cover: '',
+  return { id: 'wangguo:' + (dramaId || ''), source: 'wangguo', title: title, cover: '',
     episodes: ch.length, totalEpisode: ch.length, episodeCount: ch.length, chapters: ch };
 }
 function attrText(s) { var m = /title=["']([^"']+)["']/i.exec(s); return m ? m[1] : s; }
@@ -171,7 +176,7 @@ function parsePlayMedia(html, pageUrl) {
 exports.categories = async function () { return [{ id: '', name: '全部' }]; };
 exports.catalogPage = async function (page, category) {
   var p = Number(page) || 1;
-  var path = (p <= 1 ? '/type/duanju.html' : '/type/duanju/page/2.html');
+  var path = (p <= 1 ? '/type/duanju.html' : '/type/duanju/page/' + p + '.html');
   if (!path) return { items: [], hasMore: false };
   var html = fetchText(SITE + path, SITE + '/');
   var items = parseCards(html);
@@ -180,8 +185,7 @@ exports.catalogPage = async function (page, category) {
 exports.search = async function (page, query) {
   var q = encodeURIComponent(String(query || '').trim());
   if (!q) return { items: [], hasMore: false };
-  var path = '';
-  if (!path) return { items: [], hasMore: false };
+  var path = '/index.php/vod/search.html?wd=' + q;
   var html = fetchText(SITE + path, SITE + '/');
   var items = parseCards(html);
   return { items: items, hasMore: false };
@@ -196,7 +200,7 @@ exports.detail = async function (sourceId) {
     try {
       var url = SITE + candidates[i](id);
       var html = fetchText(url, SITE + '/');
-      var d = parseDetail(html, url);
+      var d = parseDetail(html, url, id);
       if (d) { d.id = 'wangguo:' + id; return d; }
     } catch (e) { last = e; }
   }
