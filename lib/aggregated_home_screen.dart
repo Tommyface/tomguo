@@ -65,12 +65,16 @@ class AggregatedHomeView extends StatefulWidget {
     required this.controller,
     this.sources = const [],
     this.catalogRevision = 0,
+    this.query = '',
   });
 
   final AppRepository repository;
   final LocalStore store;
   final AggregateController controller;
   final List<SourceSite> sources;
+
+  /// 非空时按关键词跨源搜索，结果直接铺在同一视图里，不切换界面。
+  final String query;
 
   /// 剧库更新计数：外部「更新剧库」完成后 +1，这里先用新缓存重铺一遍。
   final int catalogRevision;
@@ -119,6 +123,14 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.catalogRevision != widget.catalogRevision) {
       unawaited(_reloadFromCache());
+    }
+    if (oldWidget.query != widget.query) {
+      _items = const [];
+      _groupId = '';
+      _page = 1;
+      _hasMore = false;
+      _error = '';
+      unawaited(_load());
     }
   }
 
@@ -239,7 +251,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
     final page = more ? _page + 1 : 1;
     final groupId = more || _groupId.isNotEmpty
         ? _groupId
-        : 'agg-${_sourceIds.join(',')}-${_ctl.kind}-${_ctl.adultView}-$page';
+        : 'agg-${_sourceIds.join(',')}-${_ctl.kind}-${_ctl.adultView}-${widget.query}-$page';
     if (!more) _groupId = groupId;
     setState(() {
       if (more) {
@@ -250,7 +262,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
         _page = 1;
       }
     });
-    if (!more && page == 1 && _items.isEmpty) {
+    if (!more && page == 1 && _items.isEmpty && widget.query.isEmpty) {
       final cachedItems = await _cachedItems();
       if (cachedItems.isNotEmpty && mounted && seq == _loadSeq) {
         setState(() => _items = cachedItems);
@@ -262,6 +274,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
         sources: _sourceIds,
         page: page,
         kind: _ctl.kind,
+        query: widget.query,
         adultView: _ctl.adultView,
         groupId: groupId,
         sourcesTagged: true,
@@ -299,6 +312,7 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
         sources: _sourceIds,
         page: 1,
         kind: _ctl.kind,
+        query: widget.query,
         adultView: _ctl.adultView,
         groupId: groupId,
         refine: true,
