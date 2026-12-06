@@ -1,20 +1,19 @@
 {
   "id": "hongguo",
   "name": "红果短剧",
-  "version": "1.0.0",
-  "description": "红果短剧：网页 _ROUTER_DATA 驱动，分类页 24 条/页、详情含 vid_list。播放地址受保护，仅前几集网页试看可用；备用 API 域名不可达时如实报错。",
+  "version": "1.0.1",
+  "description": "红果短剧：分类页 _ROUTER_DATA 24 条/页；详情读 vid_list（v1_ 视频串）；播放从播放页 JSON-LD contentUrl 取 /video/public/<vid>/360p.mp4，其余清晰度回落探测；搜索页为客户端渲染，改用分类页标题匹配。",
   "runtime": "js",
   "api": 1,
   "adult": false,
   "hosts": [
-    "hongguoduanju.com",
-    "djapi.999888456.xyz"
+    "hongguoduanju.com"
   ],
   "capabilities": [
     "cover"
   ],
   "allowEmptyCatalog": true,
-  "mainSha256": "398b455f7c236326d83749dc2f8d31e8b5cbaa84bde210268db845d75ebe2a02",
+  "mainSha256": "47d24dfe6d08a5114142c17c54b60dfd73e66524557039b1b1ed788bba68653f",
   "coverHosts": [
     "p6-novel.byteimg.com",
     "p3-novel.byteimg.com",
