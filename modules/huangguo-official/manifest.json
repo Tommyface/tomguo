@@ -1,19 +1,27 @@
 {
   "id": "huangguo-official",
   "name": "黄果官网",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "黄果官网：本站为隐藏入口站源，模块按实测 HTML/RSC 结构解析目录、详情与播放。",
   "runtime": "js",
   "api": 1,
   "adult": true,
   "hosts": [
-    "falpius.com"
+    "huangguoai.io",
+    "yd-lphu-hls.tjyyjk.cn",
+    "pic.qnlycc.cn",
+    "tp2.qnlycc.cn",
+    "tp3.qnlycc.cn",
+    "huangguoai.com"
   ],
   "capabilities": [
-    "cover"
+    "catalog",
+    "search",
+    "detail",
+    "resolve"
   ],
   "allowEmptyCatalog": true,
-  "mainSha256": "4f900577c0edfd0b34e57ec6dd0ae49541d16b5f096154ecdf7690c4e7811025",
+  "mainSha256": "6ed4760f1c835fd1cdc13ecb5dff7efc57adb6c509c950cf245e415eb1cead30",
   "coverHosts": [
     "d3n8qx4rvy4vol.cloudfront.net",
     "zzzznnn.lkkwip.cn",
