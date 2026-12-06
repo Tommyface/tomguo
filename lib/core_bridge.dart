@@ -163,6 +163,20 @@ class AppFailure implements Exception {
   String toString() => message;
 }
 
+String _coverFailureText(String failure) {
+  switch (failure) {
+    case 'missing_cover':
+      return '本站没有这张海报';
+    case 'timeout':
+      return '海报加载超时，稍后重试';
+    case 'invalid_response':
+      return '海报数据异常，稍后重试';
+    case 'request':
+      return '海报请求失败，稍后重试';
+  }
+  return '海报暂不可用';
+}
+
 abstract class AppRepository {
   Future<Map<String, dynamic>> lan(
     String command,
@@ -950,7 +964,14 @@ class NativeRepository extends AppRepository {
       'force': force,
     });
     final file = result['path'] as String? ?? '';
-    if (file.isEmpty) throw AppFailure('海报暂不可用');
+    if (file.isEmpty) {
+      final failure = result['failure'] as String? ?? '';
+      final message = result['message'] as String? ?? '';
+      throw AppFailure(
+        message.isNotEmpty ? message : _coverFailureText(failure),
+        code: failure,
+      );
+    }
     if (result['heic'] != true) return file;
     final converted = await _coverDecoder.convert(
       file,
