@@ -67,6 +67,46 @@ func newNativeStreamServer(d *Downloader) (*nativeStreamServer, error) {
 	return stream, nil
 }
 
+// mediaLooksLikePlaylist 判断这份媒体是不是 HLS 播放列表。
+func mediaLooksLikePlaylist(media providerMedia) bool {
+	if media.Playlist != "" {
+		return true
+	}
+	if parsed, err := url.Parse(media.URL); err == nil && strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
+		return true
+	}
+	return false
+}
+
+// nativeFetchPlaylist 在解析阶段就把播放列表拉下来。
+//
+// 好处有两个：上游拒绝（403/404/需要会员）时当场报出具体原因，播放器不会
+// 只丢一个 Source error；拿到内容后代理直接返回缓存，首帧少一次往返。
+func (stream *nativeStreamServer) nativeFetchPlaylist(ctx context.Context, media providerMedia) (string, error) {
+	request, err := http.NewRequestWithContext(providerMediaContext(ctx, media.credentials), http.MethodGet, media.URL, nil)
+	if err != nil {
+		return "", errors.New("播放列表地址无效")
+	}
+	request.Header.Set("User-Agent", userAgent)
+	if media.Referer != "" {
+		request.Header.Set("Referer", media.Referer)
+	}
+	response, err := stream.nativeRequest(request)
+	if err != nil {
+		return "", errors.New("读取播放列表失败，请重试")
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if response.StatusCode != http.StatusOK {
+		return "", stream.downloader.catalogResponseError(request, response, body)
+	}
+	text := strings.TrimPrefix(string(body), "\ufeff")
+	if !strings.HasPrefix(strings.TrimSpace(text), "#EXTM3U") {
+		return "", errors.New("站点返回的不是播放列表")
+	}
+	return text, nil
+}
+
 func (stream *nativeStreamServer) nativeOpen(media providerMedia) (string, string) {
 	tokenBytes := make([]byte, 24)
 	if _, err := rand.Read(tokenBytes); err != nil {
