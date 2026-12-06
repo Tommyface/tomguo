@@ -20,6 +20,40 @@ import (
 	"time"
 )
 
+// 黄果海报有多个镜像 host，配置里写了 5 个但实测只有 3 个能取到图：
+// pic.adjykj.com / new.adjykj.com / image.adjykj.com 返回同一张密文，
+// pic.aluxvl.cn 连不通，huangguoai.com 返回 404。
+// 同一串 auth_key 跨 host 有效，所以某个 host 被打掉时换一个再试即可。
+var nativeCoverMirrorHosts = map[string][]string{
+	"pic.adjykj.com":   {"new.adjykj.com", "image.adjykj.com"},
+	"new.adjykj.com":   {"pic.adjykj.com", "image.adjykj.com"},
+	"image.adjykj.com": {"pic.adjykj.com", "new.adjykj.com"},
+}
+
+// nativeCoverMirrorAddresses 按镜像顺序给出候选地址，第一个是原地址。
+func nativeCoverMirrorAddresses(address string) []string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Host == "" {
+		return []string{address}
+	}
+	host := strings.ToLower(parsed.Hostname())
+	mirrors, ok := nativeCoverMirrorHosts[host]
+	if !ok {
+		return []string{address}
+	}
+	out := make([]string, 0, len(mirrors)+1)
+	out = append(out, address)
+	for _, mirror := range mirrors {
+		next := *parsed
+		next.Host = mirror
+		if parsed.Port() != "" {
+			next.Host = mirror + ":" + parsed.Port()
+		}
+		out = append(out, next.String())
+	}
+	return out
+}
+
 const nativeCoverMaxBytes = 20 << 20
 const nativeCoverCacheBytes = 256 << 20
 const nativeCoverCacheEntries = 2000
@@ -166,7 +200,7 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fal
 	var err error
 	select {
 	case cache.slots <- struct{}{}:
-		data, err = cache.download(ctx, drama.Cover, referer)
+		data, err = cache.downloadWithMirrors(ctx, drama.Cover, referer)
 		<-cache.slots
 	case <-ctx.Done():
 		err = ctx.Err()
@@ -196,6 +230,27 @@ func (cache *nativeCoverCache) fetch(key string, drama nativeDrama, referer, fal
 	if err != nil {
 		cache.downloader.recordDiagnostic(diagnosticEvent{Event: "cover_failed", Source: drama.Source, DramaID: drama.ID, Message: err.Error()})
 	}
+}
+
+// downloadWithMirrors 在首地址失败后按镜像表换 host 重试。
+// 实测同一串 auth_key 跨镜像有效，所以换 host 不用重新签名。
+func (cache *nativeCoverCache) downloadWithMirrors(ctx context.Context, address, referer string) ([]byte, error) {
+	candidates := nativeCoverMirrorAddresses(address)
+	var lastErr error
+	for _, candidate := range candidates {
+		data, err := cache.download(ctx, candidate, referer)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("站源未返回有效海报")
+	}
+	return nil, lastErr
 }
 
 func (cache *nativeCoverCache) download(ctx context.Context, address, referer string) ([]byte, error) {
