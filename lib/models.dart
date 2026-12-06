@@ -23,7 +23,11 @@ class SourceSite {
       id == 'faguo' ||
       id == 'wuguo' ||
       id == 'mxdm' ||
-      id == 'jcydm';
+      id == 'jcydm' ||
+      id == 'huakui' ||
+      id == 'huangdou' ||
+      id == 'huangguo-selected' ||
+      id == 'huangguo-welfare';
   bool get pagedSearch =>
       id == 'huangju' ||
       id == 'chengguo' ||
