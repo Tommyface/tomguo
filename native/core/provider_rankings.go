@@ -266,58 +266,6 @@ func (engine *nativeEngine) cachedModuleRankingBoards(boards []rankingBoard) []r
 	return boards
 }
 
-// appendModuleRankingBoards 把模块里带「榜」的分类登记成榜单板。
-//
-// 内置榜单源在 S7 已全部移除，硬编码白名单会让榜单永远为空。模块只要
-// 暴露了榜单分类（如 51短剧的「热播榜」），就直接变成可点的榜单板，
-// 数据走 moduleCatalog，不依赖任何 Go 侧站点实现。
-//
-// 这条路径会真跑模块 JS，只能在用户主动打开榜单时调用，不能进首屏。
-func (engine *nativeEngine) appendModuleRankingBoards(boards []rankingBoard) []rankingBoard {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	return engine.appendModuleRankingBoardsWith(ctx, boards)
-}
-
-func (engine *nativeEngine) appendModuleRankingBoardsWith(ctx context.Context, boards []rankingBoard) (out []rankingBoard) {
-	out = boards
-	defer func() {
-		if recover() != nil {
-			out = boards
-		}
-	}()
-	seen := make(map[string]bool, len(boards))
-	for _, board := range boards {
-		seen[board.ID] = true
-	}
-	for _, manifest := range ModuleManifests() {
-		source := canonicalProviderSource(manifest.ID)
-		if source == "" || !moduleTakesOver(source) || isRetiredSource(source) {
-			continue
-		}
-		categories, err := engine.downloader.moduleCategories(ctx, source, false)
-		if err != nil {
-			continue
-		}
-		for _, category := range categories {
-			if category.ID == "" || !strings.Contains(category.Name, "榜") {
-				continue
-			}
-			id := source + "-" + category.ID
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, rankingBoard{
-				ID: id, Source: source, Name: category.Name,
-				Description: manifest.Name + "站点「" + category.Name + "」实时顺序。",
-				path:        category.ID,
-			})
-		}
-	}
-	return out
-}
-
 // moduleRankingBoardSource 从模块榜单板 ID（<source>-<category>）解析出站源。
 func moduleRankingBoardSource(boardID string) (string, bool) {
 	for _, manifest := range ModuleManifests() {
