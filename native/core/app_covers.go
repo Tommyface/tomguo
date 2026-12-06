@@ -54,6 +54,38 @@ func nativeCoverMirrorAddresses(address string) []string {
 	return out
 }
 
+// 海报失败原因按四类归口，界面据此决定显示「重试」还是「本站无图」。
+const (
+	coverFailureRequest = "request"
+	coverFailureTimeout = "timeout"
+	coverFailureInvalid = "invalid_response"
+	coverFailureMissing = "missing_cover"
+)
+
+// nativeCoverFailureKind 判定失败归口；coverURL 为空说明压根没有海报地址。
+func nativeCoverFailureKind(err error, coverURL string) string {
+	if strings.TrimSpace(coverURL) == "" {
+		return coverFailureMissing
+	}
+	if err == nil {
+		return ""
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(text, "deadline exceeded"),
+		strings.Contains(text, "timeout"),
+		strings.Contains(text, "408"):
+		return coverFailureTimeout
+	case strings.Contains(text, "海报地址无效"):
+		return coverFailureInvalid
+	case strings.Contains(text, "未返回有效海报"),
+		strings.Contains(text, "文件过大"),
+		strings.Contains(text, "unsupported"):
+		return coverFailureInvalid
+	}
+	return coverFailureRequest
+}
+
 const nativeCoverMaxBytes = 20 << 20
 const nativeCoverCacheBytes = 256 << 20
 const nativeCoverCacheEntries = 2000
