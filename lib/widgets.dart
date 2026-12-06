@@ -331,20 +331,26 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
     }
   }
 
-  Widget _failed(String? path) {
+  Widget _failed(String? path, [Object? error]) {
     _coverFailed = true;
     _failedPath = path;
     _attachCoverListener();
-    if (_retryOnFailure) _queueRetry();
+    final code = error is AppFailure ? error.code : '';
+    final missing = code == 'missing_cover';
+    if (!missing && _retryOnFailure) _queueRetry();
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return Center(
-      child: IconButton(
-        tooltip: '重试海报',
-        onPressed: () => _retry(path),
-        icon: Icon(
-          Icons.refresh_rounded,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        ),
-      ),
+      child: missing
+          ? Icon(
+              Icons.image_not_supported_outlined,
+              color: color,
+              size: 20,
+            )
+          : IconButton(
+              tooltip: '重试海报',
+              onPressed: () => _retry(path),
+              icon: Icon(Icons.refresh_rounded, color: color),
+            ),
     );
   }
 
@@ -356,7 +362,7 @@ class _CachedCoverImageState extends State<CachedCoverImage> {
         return widget.placeholder;
       }
       if (snapshot.hasError || !snapshot.hasData) {
-        return _failed(null);
+        return _failed(null, snapshot.error);
       }
       return Image.file(
         File(snapshot.data!),
