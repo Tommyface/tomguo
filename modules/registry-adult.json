@@ -91,9 +91,9 @@
       "hosts": [
         "d2teten6pcf3ig.cloudfront.net"
       ],
-      "mainSha256": "f7f1dc865bb37c2b44f17850fed31a2e40cd6d7c0bacfc638c2f74fa45ff894b",
+      "mainSha256": "9aea8b45b8a1ef5701ada997499ed8083edc6f9bb9a2559c3cc15e687c694808",
       "zip": "https://tommyfac.ccwu.cc/tomguo/huangguo-selected-1.0.0.zip",
-      "size": 5288,
+      "size": 6132,
       "available": true,
       "state": "active",
       "reason": "",
@@ -113,9 +113,9 @@
       "hosts": [
         "d24dalcptr65cw.cloudfront.net"
       ],
-      "mainSha256": "5155dcb8327f9c5645ce399692dc1ca31da0340a70ada90d72ae725d4b1da3c2",
+      "mainSha256": "5ae1ef2a187a34413e0abab3d5f74c7c8f7d1afb5f5e08774f6dcad7a4dd5a1a",
       "zip": "https://tommyfac.ccwu.cc/tomguo/huangguo-welfare-1.0.0.zip",
-      "size": 5087,
+      "size": 5931,
       "available": true,
       "state": "active",
       "reason": "",
