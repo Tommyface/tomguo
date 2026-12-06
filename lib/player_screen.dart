@@ -580,6 +580,40 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<String?> _diagnosePlaybackSource() async {
+    final plan = _plan;
+    if (plan == null || plan.url.isEmpty) {
+      return null;
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final request = await client
+          .getUrl(Uri.parse(plan.url))
+          .timeout(const Duration(seconds: 8));
+      plan.headers.forEach((name, value) => request.headers.set(name, value));
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 8));
+      final text = body.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final snippet = text.length > 160 ? text.substring(0, 160) : text;
+      DiaryService.add(
+        '[Play] 播放地址自检: status=${response.statusCode}, body=$snippet',
+      );
+      if (response.statusCode == 200) {
+        return null;
+      }
+      return '地址返回 ${response.statusCode}${text.isEmpty ? '' : '（$snippet）'}';
+    } catch (error) {
+      DiaryService.add('[Play] 播放地址自检失败: $error');
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   void _acknowledgeHandoff() {
     final handoff = widget.handoff;
     if (!_handoffOwned ||
@@ -1099,6 +1133,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
     } catch (error) {
       DiaryService.add('[Play] 捕获播放流程错误: $error');
+      final diagnosis = await _diagnosePlaybackSource();
       if (!_closed && mounted && ticket == _generation) {
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
@@ -1113,7 +1148,11 @@ class _PlayerScreenState extends State<PlayerScreen>
               _localFailure =
                   (error is AppFailure && error.code == 'local_media') ||
                   (widget.localOnly && !_forceOnline);
-              _error = error is AppFailure ? error.message : '无法播放这一集，请重试或换一集。';
+              _error = error is AppFailure
+                  ? error.message
+                  : diagnosis != null
+                  ? '无法播放这一集：$diagnosis'
+                  : '无法播放这一集，请重试或换一集。';
               widget.handoff?.fail(_error!);
               widget.onPlaybackFailed?.call(_error!);
             });
