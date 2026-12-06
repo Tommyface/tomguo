@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -57,17 +58,30 @@ func (d *Downloader) writeRankingCacheLocked() {
 	}
 }
 
-func (engine *nativeEngine) nativeRanking(ctx context.Context, input nativeInput) (any, error) {
-	board, found := findRankingBoard(input.Board)
-	if !found {
-		// 模块榜单板是运行时按分类生成的，不在内置表里。
-		for _, candidate := range engine.appendModuleRankingBoardsWith(ctx, nil) {
-			if candidate.ID == input.Board {
-				board, found = candidate, true
-				break
-			}
-		}
+func moduleRankingBoardFromID(id string) (rankingBoard, bool) {
+	if board, found := findRankingBoard(id); found {
+		return board, true
 	}
+	source, ok := moduleRankingBoardSource(id)
+	if !ok || id == source || !strings.HasPrefix(id, source+"-") {
+		return rankingBoard{}, false
+	}
+	category := strings.TrimPrefix(id, source+"-")
+	if category == "" {
+		return rankingBoard{}, false
+	}
+	return rankingBoard{
+		ID: id, Source: source, Name: category,
+		Description: source + "站点「" + category + "」实时顺序。",
+		path:        category,
+	}, true
+}
+
+func (engine *nativeEngine) nativeRanking(ctx context.Context, input nativeInput) (any, error) {
+	// 内置板查表；模块榜单板的 ID 就是 <source>-<category>，直接从字符串
+	// 拆出站源与分类。这里绝不跑模块 JS：串行探测所有模块的 categories
+	// 会被慢源单次 60 秒拖住，榜单页就一直停在「正在更新」。
+	board, found := moduleRankingBoardFromID(input.Board)
 	if !found || !nativeSourceAvailable(board.Source) {
 		return nil, errNativeBuildSource
 	}
