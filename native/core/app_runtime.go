@@ -610,9 +610,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeCatalogSnapshotInfo(ctx)
 	case "flushCatalog":
 		// 切后台/退出前把防抖窗口里的剧库立刻写掉。
-		engine.mu.Lock()
+		// flushCatalogSave 内部已持有 engine.mu，这里不能再加一次锁：
+		// 普通 Mutex 同 goroutine 重入会自锁死，整个核心从此无法响应。
 		err := engine.flushCatalogSave()
-		engine.mu.Unlock()
 		if err != nil {
 			return nil, err
 		}
