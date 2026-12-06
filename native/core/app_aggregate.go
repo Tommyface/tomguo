@@ -210,6 +210,11 @@ func (engine *nativeEngine) aggregateSourceItems(ctx context.Context, sources []
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				// 没实现搜索的模块在这里会报「模块未导出函数 search」。
+				// 那不是故障，是它不参与搜索，不该算进「本轮未响应」。
+				if query != "" && isMissingSearchError(err) {
+					return
+				}
 				failed[src] = err.Error()
 				return
 			}
@@ -218,6 +223,15 @@ func (engine *nativeEngine) aggregateSourceItems(ctx context.Context, sources []
 	}
 	wg.Wait()
 	return out, failed
+}
+
+// isMissingSearchError 判断错误是否只是「这个模块没有 search 导出」。
+func isMissingSearchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "模块未导出函数 search")
 }
 
 // aggregateByTitle 把同一归一化标题的多源条目合并成一条作品卡。
