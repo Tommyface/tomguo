@@ -222,11 +222,18 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
     final selected = _ctl.selectedSources;
     final key =
         '${wantAdult}|${selected.join(',')}|${widget.sources.map((s) => s.id).join(',')}|'
-        '${_adultSources.join(',')}';
+        '${_adultSources.join(',')}|${widget.query.isNotEmpty}';
     final cached = _sourceIdsCache;
     if (cached != null && cached.$1 == key) return cached.$2;
     final ids = <String>[];
+    final searching = widget.query.isNotEmpty;
+    // 搜索态只把关键词发给声明了在线搜索的源；一个都没有时退回全集，
+    // 让 Go 侧对没有 search 导出的源静默跳过，而不是把源列表清空。
+    final searchable = searching
+        ? widget.sources.where((source) => source.onlineSearch).length
+        : 0;
     for (final source in widget.sources) {
+      if (searching && searchable > 0 && !source.onlineSearch) continue;
       if (selected.isNotEmpty) {
         if (!selected.contains(source.id)) continue;
       } else if (_adultSources.contains(source.id) != wantAdult) {
@@ -240,6 +247,9 @@ class _AggregatedHomeViewState extends State<AggregatedHomeView> {
 
   /// 用 Go 侧各源已有目录缓存拼首帧，单次 IPC、不联网。
   Future<List<AggregatedDrama>> _cachedItems() async {
+    // 本地缓存只按目录维度存，没有关键词维度；搜索态用它铺底会把整页目录
+    // 当成搜索结果铺出来，用户看到的就是「搜了但列表没变」。
+    if (widget.query.isNotEmpty) return const [];
     try {
       final page = await widget.repository.aggregateCached(
         sources: _sourceIds,
