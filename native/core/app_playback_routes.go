@@ -84,18 +84,26 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		plan.ExpiresAt = media.credentials.expires.UnixMilli()
 	}
 	choice.streamSession = ""
+	var stream *nativeStreamServer
 	{
 		engine.mu.Lock()
 		if engine.stream == nil {
 			engine.stream, err = newNativeStreamServer(engine.downloader)
 		}
-		stream := engine.stream
+		stream = engine.stream
 		engine.mu.Unlock()
 		if err != nil {
 			return nativePlan{}, err
 		}
-		plan.URL, choice.streamSession = stream.nativeOpen(media)
 	}
+	if media.Playlist == "" && mediaLooksLikePlaylist(media) {
+		playlist, playlistErr := stream.nativeFetchPlaylist(ctx, media)
+		if playlistErr != nil {
+			return nativePlan{}, playlistErr
+		}
+		media.Playlist = playlist
+	}
+	plan.URL, choice.streamSession = stream.nativeOpen(media)
 	choice.created = time.Now()
 	engine.mu.Lock()
 	if engine.playbacks == nil {
@@ -119,7 +127,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		delete(engine.playbacks, oldest)
 	}
 	engine.playbacks[plan.Session] = choice
-	stream := engine.stream
+	stream = engine.stream
 	engine.mu.Unlock()
 	if stream != nil {
 		for _, token := range expired {
