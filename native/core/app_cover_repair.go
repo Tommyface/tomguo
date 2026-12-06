@@ -97,7 +97,10 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama nativeDrama, fo
 	engine.mu.Unlock()
 	path, err := engine.covers.load(ctx, drama, force)
 	if err != nil {
-		return nil, err
+		return map[string]any{
+			"failure": nativeCoverFailureKind(err, drama.Cover),
+			"message": humanizeSourceError(err.Error()),
+		}, nil
 	}
 	engine.covers.mu.Lock()
 	address := ""
